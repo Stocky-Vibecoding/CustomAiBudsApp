@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -18,10 +19,13 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.VideoFrameProcessingException
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
@@ -38,9 +42,9 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -56,6 +60,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -70,14 +75,27 @@ enum class ColorPreset(val label: String) {
     NIGHT_CAR("Ночной"),
 }
 
+enum class AudioPreset(val label: String, val hint: String) {
+    ORIGINAL("Оригинал", "Звук без изменений"),
+    ANTI_CLIP("Антиперегруз", "Срез гула 90 Гц, смягчение клиппинга и мягкий лимитер"),
+    VOICE_CLEAN("Голос / авто", "Срез шума дороги 140 Гц, выравнивание речи и лимитер"),
+}
+
 data class MediaProcessingOptions(
     val colorPreset: ColorPreset = ColorPreset.ORIGINAL,
+    val audioPreset: AudioPreset = AudioPreset.ORIGINAL,
     val upscale2K: Boolean = false,
     val stabilize: Boolean = false,
     val deleteDraftAfterSave: Boolean = false,
 ) {
     val requiresVideoReencode: Boolean
         get() = colorPreset != ColorPreset.ORIGINAL || upscale2K || stabilize
+
+    val requiresAudioReencode: Boolean
+        get() = audioPreset != AudioPreset.ORIGINAL
+
+    val requiresProcessing: Boolean
+        get() = requiresVideoReencode || requiresAudioReencode
 }
 
 private data class GradeParams(
@@ -92,6 +110,47 @@ private data class GradeParams(
     val warmCb: Float,
     val chromaDenoise: Float,
 )
+
+private data class AudioDspParams(
+    val hpfCutoffHz: Float,
+    val lpfCutoffHz: Float,
+    val baseLpfMix: Float,
+    val clipLpfMix: Float,
+    val compThreshold: Float,
+    val compRatio: Float,
+    val makeupGain: Float,
+    val ceiling: Float,
+    val attackSec: Float,
+    val releaseSec: Float,
+)
+
+private fun AudioPreset.toDspParams(): AudioDspParams? = when (this) {
+    AudioPreset.ORIGINAL -> null
+    AudioPreset.ANTI_CLIP -> AudioDspParams(
+        hpfCutoffHz = 90f,
+        lpfCutoffHz = 8500f,
+        baseLpfMix = 0.15f,
+        clipLpfMix = 0.72f,
+        compThreshold = 0.34f,
+        compRatio = 3.2f,
+        makeupGain = 0.92f,
+        ceiling = 0.84f,
+        attackSec = 0.002f,
+        releaseSec = 0.12f,
+    )
+    AudioPreset.VOICE_CLEAN -> AudioDspParams(
+        hpfCutoffHz = 140f,
+        lpfCutoffHz = 7200f,
+        baseLpfMix = 0.22f,
+        clipLpfMix = 0.78f,
+        compThreshold = 0.24f,
+        compRatio = 4.0f,
+        makeupGain = 1.12f,
+        ceiling = 0.84f,
+        attackSec = 0.002f,
+        releaseSec = 0.14f,
+    )
+}
 
 private fun ColorPreset.toGradeParams(): GradeParams? = when (this) {
     ColorPreset.ORIGINAL -> null
@@ -129,7 +188,7 @@ class MetaVideoProcessor(private val context: Context) {
         options: MediaProcessingOptions,
         onProgress: (Int) -> Unit = {},
     ): Uri {
-        val tempOut = if (options.requiresVideoReencode) {
+        val tempOut = if (options.requiresProcessing) {
             File(context.cacheDir, "proc_${System.currentTimeMillis()}_${inputFile.name}")
         } else {
             null
@@ -164,7 +223,7 @@ class MetaVideoProcessor(private val context: Context) {
                     file = fileToSave,
                     mimeType = "video/mp4",
                     isVideo = true,
-                    displayName = buildOutputName(inputFile.nameWithoutExtension, "mp4", options),
+                    displayName = buildOutputName(inputFile.nameWithoutExtension, "mp4", options, isVideo = true),
                 )
             }
 
@@ -188,10 +247,13 @@ class MetaVideoProcessor(private val context: Context) {
         val tempOut = if (options.colorPreset == ColorPreset.ORIGINAL && !options.upscale2K) {
             null
         } else {
-            val raw = BitmapFactory.decodeFile(inputFile.absolutePath)
+            val decoded = BitmapFactory.decodeFile(inputFile.absolutePath)
                 ?: throw IllegalStateException("Не удалось открыть фото: ${inputFile.name}")
-            val processed = applyPhotoEffects(raw, options)
-            if (processed !== raw) raw.recycle()
+            val oriented = applyExifOrientation(decoded, inputFile)
+            if (oriented !== decoded) decoded.recycle()
+
+            val processed = applyPhotoEffects(oriented, options)
+            if (processed !== oriented) oriented.recycle()
 
             File(context.cacheDir, "proc_${System.currentTimeMillis()}.jpg").also { outFile ->
                 try {
@@ -210,7 +272,7 @@ class MetaVideoProcessor(private val context: Context) {
                     file = tempOut ?: inputFile,
                     mimeType = "image/jpeg",
                     isVideo = false,
-                    displayName = buildOutputName(inputFile.nameWithoutExtension, "jpg", options),
+                    displayName = buildOutputName(inputFile.nameWithoutExtension, "jpg", options, isVideo = false),
                 )
             }
             if (options.deleteDraftAfterSave && inputFile.exists()) {
@@ -257,7 +319,6 @@ class MetaVideoProcessor(private val context: Context) {
             crArr[i] = (r - y) * 0.6350f
         }
 
-        val outPixels = IntArray(size)
         val sigma = 0.07f
         val invDehaze = 1f / (1f - params.blackCrush)
 
@@ -351,16 +412,46 @@ class MetaVideoProcessor(private val context: Context) {
                 val rOut = ((y + cr * 1.5748f).coerceIn(0f, 1f) * 255f + 0.5f).toInt()
                 val gOut = ((y - cb * 0.1873f - cr * 0.4681f).coerceIn(0f, 1f) * 255f + 0.5f).toInt()
                 val bOut = ((y + cb * 1.8556f).coerceIn(0f, 1f) * 255f + 0.5f).toInt()
-                outPixels[idx] = (pixels[idx] and (0xFF shl 24)) or (rOut shl 16) or (gOut shl 8) or bOut
+                pixels[idx] = (pixels[idx] and (0xFF shl 24)) or (rOut shl 16) or (gOut shl 8) or bOut
             }
         }
 
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(outPixels, 0, w, 0, 0, w, h)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
         if (working !== source) {
             working.recycle()
         }
         return out
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, file: File): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.preScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.preScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrDefault(bitmap)
     }
 
     private fun fastWeight(x: Float): Float = 1f / (1f + x + 0.5f * x * x)
@@ -377,65 +468,77 @@ class MetaVideoProcessor(private val context: Context) {
         stabTrack: StabilizationTrack?,
         onProgress: (Int) -> Unit,
     ) = withContext(Dispatchers.Main) {
-        val videoEffects = buildVideoEffects(options, stabTrack)
+        val videoEffects = if (options.requiresVideoReencode) {
+            buildVideoEffects(options, stabTrack)
+        } else {
+            emptyList()
+        }
+        val audioProcessors = buildAudioProcessors(options)
         val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(inputFile)))
-            .setEffects(Effects(emptyList(), videoEffects))
+            .setEffects(Effects(audioProcessors, videoEffects))
             .build()
 
-        val targetBitrate = withContext(Dispatchers.IO) {
-            calculateTargetBitrate(inputFile, options.upscale2K)
+        val transformerBuilder = Transformer.Builder(context)
+
+        // Если меняется только звук, видео идёт в transmux без перекодирования (быстро и без потерь)
+        if (options.requiresVideoReencode) {
+            val targetBitrate = withContext(Dispatchers.IO) {
+                calculateTargetBitrate(inputFile, options.upscale2K)
+            }
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate(targetBitrate)
+                        .build(),
+                )
+                .setEnableFallback(true)
+                .build()
+            transformerBuilder
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setEncoderFactory(encoderFactory)
         }
 
-        val encoderFactory = DefaultEncoderFactory.Builder(context)
-            .setRequestedVideoEncoderSettings(
-                VideoEncoderSettings.Builder()
-                    .setBitrate(targetBitrate)
-                    .build(),
-            )
-            .setEnableFallback(true)
-            .build()
-
-        suspendCancellableCoroutine<Unit> { cont ->
+        coroutineScope {
             val progressHolder = ProgressHolder()
             var progressJob: Job? = null
 
-            val transformer = Transformer.Builder(context)
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
-                .setEncoderFactory(encoderFactory)
-                .addListener(
-                    object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            progressJob?.cancel()
-                            onProgress(100)
-                            if (cont.isActive) cont.resume(Unit)
+            suspendCancellableCoroutine<Unit> { cont ->
+                val transformer = transformerBuilder
+                    .addListener(
+                        object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                progressJob?.cancel()
+                                onProgress(100)
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+
+                            override fun onError(
+                                composition: Composition,
+                                exportResult: ExportResult,
+                                exportException: ExportException,
+                            ) {
+                                progressJob?.cancel()
+                                if (cont.isActive) cont.resumeWithException(exportException)
+                            }
+                        },
+                    )
+                    .build()
+
+                cont.invokeOnCancellation {
+                    progressJob?.cancel()
+                    transformer.cancel()
+                }
+
+                transformer.start(editedMediaItem, outputFile.absolutePath)
+
+                progressJob = launch {
+                    while (isActive) {
+                        val state = transformer.getProgress(progressHolder)
+                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            onProgress(progressHolder.progress.coerceIn(0, 99))
                         }
-
-                        override fun onError(
-                            composition: Composition,
-                            exportResult: ExportResult,
-                            exportException: ExportException,
-                        ) {
-                            progressJob?.cancel()
-                            if (cont.isActive) cont.resumeWithException(exportException)
-                        }
-                    },
-                )
-                .build()
-
-            cont.invokeOnCancellation {
-                progressJob?.cancel()
-                transformer.cancel()
-            }
-
-            transformer.start(editedMediaItem, outputFile.absolutePath)
-
-            progressJob = CoroutineScope(Dispatchers.Main).launch {
-                while (isActive) {
-                    val state = transformer.getProgress(progressHolder)
-                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                        onProgress(progressHolder.progress.coerceIn(0, 99))
+                        delay(150L)
                     }
-                    delay(150L)
                 }
             }
         }
@@ -478,10 +581,21 @@ class MetaVideoProcessor(private val context: Context) {
         return effects
     }
 
-    private fun buildOutputName(base: String, ext: String, options: MediaProcessingOptions): String {
+    private fun buildAudioProcessors(options: MediaProcessingOptions): List<AudioProcessor> {
+        val dspParams = options.audioPreset.toDspParams() ?: return emptyList()
+        return listOf(AntiClipAudioProcessor(dspParams))
+    }
+
+    private fun buildOutputName(
+        base: String,
+        ext: String,
+        options: MediaProcessingOptions,
+        isVideo: Boolean,
+    ): String {
         val tags = buildList {
             if (options.colorPreset != ColorPreset.ORIGINAL) add(options.colorPreset.name.lowercase())
-            if (options.stabilize) add("eis")
+            if (isVideo && options.audioPreset != AudioPreset.ORIGINAL) add(options.audioPreset.name.lowercase())
+            if (isVideo && options.stabilize) add("eis")
             if (options.upscale2K) add("2k")
         }
         val suffix = if (tags.isEmpty()) "" else "_" + tags.joinToString("_")
@@ -533,6 +647,141 @@ class MetaVideoProcessor(private val context: Context) {
             runCatching { resolver.delete(uri, null, null) }
             throw err
         }
+    }
+}
+
+/**
+ * DSP-процессор для видео с очков:
+ * 1) High-Pass фильтр (срез ветра, шагов и низкочастотного гула).
+ * 2) Сглаживание жёстких «полок» клиппинга + динамический de-harsh (убирает треск на пиках).
+ * 3) Компрессор + мягкий лимитер на основе tanh с потолком ~-1.5 dBFS.
+ */
+@OptIn(UnstableApi::class)
+private class AntiClipAudioProcessor(
+    private val params: AudioDspParams,
+) : BaseAudioProcessor() {
+
+    private var channels = 1
+    private var hpfAlpha = 0.98f
+    private var lpfBeta = 0.5f
+    private var attackCoeff = 0.9f
+    private var releaseCoeff = 0.999f
+
+    private var prevIn = FloatArray(0)
+    private var prevHpf = FloatArray(0)
+    private var prevLpf = FloatArray(0)
+    private var clipHold = FloatArray(0)
+    private var envelope = 0f
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        }
+        val sr = inputAudioFormat.sampleRate.coerceAtLeast(8_000).toDouble()
+        channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+
+        val dt = 1.0 / sr
+        val hpfRc = 1.0 / (2.0 * PI * params.hpfCutoffHz.toDouble())
+        hpfAlpha = (hpfRc / (hpfRc + dt)).toFloat()
+
+        val lpfRc = 1.0 / (2.0 * PI * params.lpfCutoffHz.toDouble())
+        lpfBeta = (dt / (lpfRc + dt)).toFloat().coerceIn(0.05f, 1.0f)
+
+        attackCoeff = exp(-1.0 / (params.attackSec.toDouble() * sr)).toFloat()
+        releaseCoeff = exp(-1.0 / (params.releaseSec.toDouble() * sr)).toFloat()
+
+        resetState()
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val pos = inputBuffer.position()
+        val limit = inputBuffer.limit()
+        val size = limit - pos
+        if (size <= 0) return
+
+        val outBuffer = replaceOutputBuffer(size)
+        val chCount = channels
+        val frameBytes = chCount * 2
+        val frames = size / frameBytes
+        val frameSamples = FloatArray(chCount)
+        val compExp = 1f - (1f / params.compRatio)
+
+        for (f in 0 until frames) {
+            var framePeak = 0f
+            for (ch in 0 until chCount) {
+                val raw = inputBuffer.short.toFloat() / 32768f
+                val absRaw = abs(raw)
+
+                // Детектор «полки» перегруза АЦП
+                if (absRaw >= 0.95f) {
+                    clipHold[ch] = 1f
+                } else {
+                    clipHold[ch] *= 0.992f
+                }
+
+                // 1) High-Pass (срез ветра и гула)
+                val hpf = hpfAlpha * (prevHpf[ch] + raw - prevIn[ch])
+                prevIn[ch] = raw
+                prevHpf[ch] = hpf
+
+                // 2) Динамический Low-Pass (de-harsh: сильнее сглаживает высокочастотный треск на клиппинге)
+                val lpf = prevLpf[ch] + lpfBeta * (hpf - prevLpf[ch])
+                prevLpf[ch] = lpf
+                val clipMix = (params.baseLpfMix + (params.clipLpfMix - params.baseLpfMix) * clipHold[ch])
+                    .coerceIn(0f, 0.92f)
+                val cleaned = hpf + (lpf - hpf) * clipMix
+
+                frameSamples[ch] = cleaned
+                val absClean = abs(cleaned)
+                if (absClean > framePeak) framePeak = absClean
+            }
+
+            // 3) Stereo-linked огибающая и компрессия
+            envelope = if (framePeak > envelope) {
+                attackCoeff * envelope + (1f - attackCoeff) * framePeak
+            } else {
+                releaseCoeff * envelope + (1f - releaseCoeff) * framePeak
+            }
+
+            val compGain = if (envelope > params.compThreshold) {
+                (params.compThreshold / envelope).pow(compExp)
+            } else {
+                1f
+            }
+            val totalGain = compGain * params.makeupGain
+
+            for (ch in 0 until chCount) {
+                val scaled = frameSamples[ch] * totalGain
+                // 4) Soft-knee лимитер через tanh — плавно удерживает пики ниже потолка
+                val limited = (params.ceiling * tanh((scaled / params.ceiling).toDouble())).toFloat()
+                val pcm = (limited * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                outBuffer.putShort(pcm)
+            }
+        }
+
+        // Дописываем остаток байтов, если буфер не кратен кадру
+        while (inputBuffer.hasRemaining()) {
+            outBuffer.put(inputBuffer.get())
+        }
+        outBuffer.flip()
+    }
+
+    override fun onFlush() {
+        resetState()
+    }
+
+    override fun onReset() {
+        channels = 1
+        resetState()
+    }
+
+    private fun resetState() {
+        prevIn = FloatArray(channels)
+        prevHpf = FloatArray(channels)
+        prevLpf = FloatArray(channels)
+        clipHold = FloatArray(channels)
+        envelope = 0f
     }
 }
 
