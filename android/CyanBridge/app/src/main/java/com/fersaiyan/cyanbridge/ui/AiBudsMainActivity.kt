@@ -13,7 +13,6 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.view.Surface
 import android.view.TextureView
 import android.widget.Toast
@@ -64,6 +63,7 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
@@ -79,10 +80,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,6 +99,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -118,8 +118,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -138,6 +140,7 @@ import com.fersaiyan.cyanbridge.ai.GeminiGlassAssistant
 import com.fersaiyan.cyanbridge.ai.IncomingCallAnnouncer
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsState
+import com.fersaiyan.cyanbridge.media.AudioPreset
 import com.fersaiyan.cyanbridge.media.ColorPreset
 import com.fersaiyan.cyanbridge.media.MediaProcessingOptions
 import com.fersaiyan.cyanbridge.media.MetaVideoProcessor
@@ -149,6 +152,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
+private val CardBorderColor = Color.White.copy(alpha = 0.08f)
+private val AccentBlue = Color(0xFF5B9BFF)
+private val AccentEmerald = Color(0xFF34D399)
+private val AccentRed = Color(0xFFEF5350)
 
 class AiBudsMainActivity : ComponentActivity() {
     private lateinit var tuneBuds: TuneBudsManager
@@ -190,11 +198,14 @@ class AiBudsMainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFF4F8CFF),
-                    secondary = Color(0xFF34D399),
-                    background = Color(0xFF0E1117),
-                    surface = Color(0xFF161B22),
-                    surfaceVariant = Color(0xFF1F2631),
+                    primary = AccentBlue,
+                    secondary = AccentEmerald,
+                    background = Color(0xFF0A0D14),
+                    surface = Color(0xFF131924),
+                    surfaceVariant = Color(0xFF1C2433),
+                    onBackground = Color(0xFFF1F5F9),
+                    onSurface = Color(0xFFF1F5F9),
+                    onSurfaceVariant = Color(0xFF94A3B8),
                 ),
             ) {
                 AiBudsRootScreen(
@@ -251,13 +262,19 @@ private fun AiBudsRootScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
                 title = {
-                    Text(
-                        text = if (selectedTab == 0) "AiBuds Studio" else "Медиатека",
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (selectedTab == 0) "AiBuds Studio" else "Медиатека",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 },
                 actions = {
                     IconButton(onClick = { tuneBuds.refreshStatus() }) {
@@ -270,7 +287,10 @@ private fun AiBudsRootScreen(
             )
         },
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+            ) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -312,6 +332,7 @@ private fun AiBudsRootScreen(
         ModalBottomSheet(
             onDismissRequest = { showSettingsSheet = false },
             sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
         ) {
             SettingsSheetContent(
                 gemini = gemini,
@@ -361,6 +382,23 @@ private fun DeviceTab(
         if (raw in 1..15) raw * 60 else raw
     }
 
+    val heroBrush = if (isConnected) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xFF16243A),
+                Color(0xFF132229),
+                Color(0xFF131924),
+            ),
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xFF161D2B),
+                Color(0xFF131924),
+            ),
+        )
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 600.dp
 
@@ -368,60 +406,90 @@ private fun DeviceTab(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(20.dp),
+            // Hero-карточка очков
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isConnected) AccentEmerald.copy(alpha = 0.30f) else CardBorderColor,
+                ),
+                color = Color.Transparent,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .background(heroBrush)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Text(
                                 text = activeName ?: state.model ?: "AI Glasses",
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = state.connectionLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (isConnected) {
-                                    MaterialTheme.colorScheme.secondary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isConnected) AccentEmerald else Color(0xFF64748B)),
+                                )
+                                Text(
+                                    text = state.connectionLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isConnected) AccentEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (isConnected && state.isCharging) {
-                                    Icons.Default.BatteryChargingFull
-                                } else {
-                                    Icons.Default.BatteryStd
-                                },
-                                contentDescription = null,
-                                tint = if (isConnected) {
-                                    MaterialTheme.colorScheme.secondary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (isConnected) {
-                                    state.batteryPercent?.let { "$it%" } ?: "--%"
-                                } else {
-                                    "--%"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+
+                        // Пилюля заряда
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.Black.copy(alpha = 0.28f),
+                            border = BorderStroke(1.dp, CardBorderColor),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isConnected && state.isCharging) {
+                                        Icons.Default.BatteryChargingFull
+                                    } else {
+                                        Icons.Default.BatteryStd
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = if (isConnected) AccentEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = if (isConnected) {
+                                        state.batteryPercent?.let { "$it%" } ?: "--%"
+                                    } else {
+                                        "--%"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
 
@@ -433,7 +501,8 @@ private fun DeviceTab(
                             OutlinedButton(
                                 onClick = { tuneBuds.disconnect() },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, CardBorderColor),
                             ) {
                                 Icon(Icons.Default.BluetoothConnected, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
@@ -443,8 +512,8 @@ private fun DeviceTab(
                             Button(
                                 onClick = { showConnectDialog = true },
                                 modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                             ) {
                                 Icon(Icons.Default.Bluetooth, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
@@ -457,8 +526,9 @@ private fun DeviceTab(
                             if (!savedMac.isNullOrBlank()) {
                                 OutlinedButton(
                                     onClick = { tuneBuds.connect(savedMac, savedName) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.45f)),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                 ) {
                                     Text("Быстро", maxLines = 1, softWrap = false)
                                 }
@@ -470,16 +540,20 @@ private fun DeviceTab(
                         state.storage?.let { st ->
                             val total = (st.usedMiB + st.freeMiB).coerceAtLeast(1L)
                             val progress = st.usedMiB.toFloat() / total.toFloat()
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text("Память очков", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        "Память очков",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                     Text(
                                         "Свободно ${st.freeMiB} МБ из $total МБ",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.Medium,
                                     )
                                 }
                                 LinearProgressIndicator(
@@ -488,63 +562,82 @@ private fun DeviceTab(
                                         .fillMaxWidth()
                                         .height(6.dp)
                                         .clip(RoundedCornerShape(3.dp)),
+                                    trackColor = Color.White.copy(alpha = 0.08f),
                                 )
                             }
                         }
 
                         state.mediaCounts?.let { counts ->
-                            Text(
-                                text = "На очках: ${counts.images} фото • ${counts.videos} видео • ${counts.audio} аудио",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                StatPill("Фото", "${counts.images}", Modifier.weight(1f))
+                                StatPill("Видео", "${counts.videos}", Modifier.weight(1f))
+                                StatPill("Аудио", "${counts.audio}", Modifier.weight(1f))
+                            }
                         }
                     }
 
                     state.lastError?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFF8A80),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
             }
 
+            // Кнопки камеры
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Button(
                     onClick = { tuneBuds.takePhoto() },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp),
+                    shape = RoundedCornerShape(16.dp),
                 ) {
                     Icon(Icons.Default.CameraAlt, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Фото")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Фото", fontWeight = FontWeight.SemiBold)
                 }
                 Button(
                     onClick = { tuneBuds.toggleVideo() },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = if (state.isVideoRecording) {
-                        ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                        ButtonDefaults.buttonColors(containerColor = AccentRed)
                     } else {
-                        ButtonDefaults.buttonColors()
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        )
                     },
                 ) {
                     Icon(
                         if (state.isVideoRecording) Icons.Default.Stop else Icons.Default.Videocam,
                         contentDescription = null,
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (state.isVideoRecording) {
                             "Стоп ${formatDurationSec(recordingElapsedSec)}"
                         } else {
                             "Видео"
                         },
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                     )
                 }
@@ -552,27 +645,39 @@ private fun DeviceTab(
 
             if (state.isVideoRecording) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFE53935).copy(alpha = 0.16f)),
-                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = AccentRed.copy(alpha = 0.15f)),
+                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "Идёт запись видео",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color(0xFFFF6B6B),
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(AccentRed),
+                                )
+                                Text(
+                                    text = "Идёт запись видео",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color(0xFFFF8A80),
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                             val limitText = normalizedVideoLimitSec?.let {
                                 " / ${formatDurationSec(it.toLong())}"
                             }.orEmpty()
@@ -589,7 +694,8 @@ private fun DeviceTab(
                                     (recordingElapsedSec.toFloat() / normalizedVideoLimitSec.toFloat())
                                         .coerceIn(0f, 1f)
                                 },
-                                color = Color(0xFFE53935),
+                                color = AccentRed,
+                                trackColor = Color.White.copy(alpha = 0.1f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
@@ -600,28 +706,48 @@ private fun DeviceTab(
                 }
             }
 
-            OutlinedButton(
+            // Кнопка Gemini Vision
+            Surface(
                 onClick = {
-                    scope.launch {
-                        gemini.ask(
-                            prompt = "Опиши кратко, что сейчас перед моими глазами.",
-                            withGlassPhoto = true,
-                            tuneBudsManager = tuneBuds,
-                        )
-                        onOpenAiSheet()
+                    if (!geminiBusy) {
+                        scope.launch {
+                            gemini.ask(
+                                prompt = "Опиши кратко, что сейчас перед моими глазами.",
+                                withGlassPhoto = true,
+                                tuneBudsManager = tuneBuds,
+                            )
+                            onOpenAiSheet()
+                        }
                     }
                 },
-                enabled = !geminiBusy,
+                shape = RoundedCornerShape(16.dp),
+                color = AccentBlue.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
             ) {
-                if (geminiBusy) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    if (geminiBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = AccentBlue,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = if (geminiBusy) "Gemini анализирует кадр..." else "Спросить Gemini по фото с очков",
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
                 }
-                Spacer(Modifier.width(8.dp))
-                Text(if (geminiBusy) "Gemini анализирует кадр..." else "Спросить Gemini по фото с очков")
             }
 
             if (isWide) {
@@ -652,59 +778,27 @@ private fun DeviceTab(
                 )
             }
 
+            // Лимит записи видео
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, CardBorderColor),
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Лимит записи видео", fontWeight = FontWeight.SemiBold)
                     val options = listOf(60 to "1 мин", 180 to "3 мин", 540 to "9 мин", 720 to "12 мин")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        options.forEach { (sec, label) ->
-                            val isSelected = normalizedVideoLimitSec == sec
-                            Surface(
-                                onClick = { tuneBuds.setVideoLimit(sec) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        Color.White.copy(alpha = 0.14f)
-                                    },
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 4.dp, vertical = 9.dp),
-                                )
-                            }
-                        }
-                    }
+                    SegmentedOptionRow(
+                        items = options,
+                        selectedKey = normalizedVideoLimitSec,
+                        labelOf = { it.second },
+                        keyOf = { it.first },
+                        onSelect = { tuneBuds.setVideoLimit(it.first) },
+                    )
                 }
             }
+
+            Spacer(Modifier.height(8.dp))
         }
     }
 
@@ -721,11 +815,12 @@ private fun DeviceTab(
                 } else {
                     LazyColumn(
                         modifier = Modifier.height(260.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(bonded, key = { it.address }) { device ->
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
@@ -775,6 +870,88 @@ private fun DeviceTab(
 }
 
 @Composable
+private fun StatPill(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Black.copy(alpha = 0.24f),
+        border = BorderStroke(1.dp, CardBorderColor),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun IconBadge(icon: ImageVector, tint: Color) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+    }
+}
+
+@Composable
+private fun <T, K> SegmentedOptionRow(
+    items: List<T>,
+    selectedKey: K?,
+    keyOf: (T) -> K,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items.forEach { item ->
+            val isSelected = selectedKey == keyOf(item)
+            Surface(
+                onClick = { onSelect(item) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isSelected) {
+                    AccentBlue.copy(alpha = 0.22f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) AccentBlue else CardBorderColor,
+                ),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = labelOf(item),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) AccentBlue else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CarModeCard(
     enabled: Boolean,
     status: String?,
@@ -783,18 +960,22 @@ private fun CarModeCard(
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, CardBorderColor),
+        shape = RoundedCornerShape(20.dp),
         modifier = modifier,
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Default.DirectionsCar, contentDescription = null)
-                    Spacer(Modifier.width(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    IconBadge(Icons.Default.DirectionsCar, AccentBlue)
                     Column {
                         Text("Режим Авто (A2DP)", fontWeight = FontWeight.SemiBold)
                         Text(
@@ -810,7 +991,7 @@ private fun CarModeCard(
                 Text(
                     text = status,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
+                    color = AccentEmerald,
                 )
             }
         }
@@ -825,7 +1006,8 @@ private fun WearDetectCard(
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, CardBorderColor),
+        shape = RoundedCornerShape(20.dp),
         modifier = modifier,
     ) {
         Row(
@@ -835,9 +1017,12 @@ private fun WearDetectCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Visibility, contentDescription = null)
-                Spacer(Modifier.width(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                IconBadge(Icons.Default.Visibility, AccentEmerald)
                 Column {
                     Text("Датчик снятия очков", fontWeight = FontWeight.SemiBold)
                     Text(
@@ -872,18 +1057,15 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
     val selectionMode = selectedPaths.isNotEmpty()
 
     fun reloadFiles() {
-        val dirs = listOfNotNull(
-            importer.getMediaDir(),
-            context.getExternalFilesDir(Environment.DIRECTORY_PICTURES),
-            context.getExternalFilesDir(Environment.DIRECTORY_MOVIES),
-            context.getExternalFilesDir(null),
-        )
-        files = dirs.flatMap { dir ->
-            dir.walkTopDown()
+        val rootDir = context.getExternalFilesDir(null)
+        files = if (rootDir != null && rootDir.exists()) {
+            rootDir.walkTopDown()
                 .filter { it.isFile && it.extension.lowercase() in setOf("jpg", "jpeg", "png", "mp4") }
+                .sortedByDescending { it.lastModified() }
                 .toList()
-        }.distinctBy { it.absolutePath }
-            .sortedByDescending { it.lastModified() }
+        } else {
+            emptyList()
+        }
         selectedPaths = selectedPaths.intersect(files.map { it.absolutePath }.toSet())
     }
 
@@ -898,8 +1080,9 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (selectionMode) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = AccentBlue.copy(alpha = 0.16f)),
+                    border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -935,8 +1118,8 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                             }
                             Button(
                                 onClick = { showDeleteSelectedDialog = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                                shape = RoundedCornerShape(12.dp),
                             ) {
                                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -947,8 +1130,9 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                 }
             } else {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, CardBorderColor),
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -956,79 +1140,93 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = state.mediaCounts?.let {
-                                    "На очках: ${it.total} (${it.images} фото, ${it.videos} видео)"
-                                } ?: "Локальные файлы: ${files.size}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            IconButton(onClick = { reloadFiles() }, modifier = Modifier.size(28.dp)) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = state.mediaCounts?.let {
+                                        "На очках: ${it.total} (${it.images} фото, ${it.videos} видео)"
+                                    } ?: "Локальные черновики: ${files.size}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = importState.error ?: importState.statusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (importState.error != null) {
+                                        Color(0xFFFF8A80)
+                                    } else {
+                                        AccentEmerald
+                                    },
+                                )
+                            }
+                            IconButton(onClick = { reloadFiles() }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Обновить список")
                             }
                         }
-
-                        Text(
-                            text = importState.error ?: importState.statusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (importState.error != null) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.secondary
-                            },
-                        )
 
                         if (importState.isRunning) {
                             if (importState.totalFiles > 0) {
                                 LinearProgressIndicator(
                                     progress = { (importState.currentFilePercent / 100f).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
                                 )
                             } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                )
                             }
                         }
 
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    importer.startImport(tuneBuds)
-                                    reloadFiles()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        importer.startImport(tuneBuds)
+                                        reloadFiles()
+                                    }
+                                },
+                                enabled = !importState.isRunning,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                if (importState.isRunning) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Download, contentDescription = null)
                                 }
-                            },
-                            enabled = !importState.isRunning,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            if (importState.isRunning) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Default.Download, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (importState.isRunning) "Перенос..." else "Импорт (Wi-Fi)",
+                                    maxLines = 1,
+                                )
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (importState.isRunning) "Идёт перенос по Wi-Fi..." else "Импорт с очков (Wi-Fi)")
-                        }
 
-                        OutlinedButton(
-                            onClick = { showFormatDialog = true },
-                            enabled = !importState.isRunning && state.protocolState == "CONNECTED",
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error,
-                            ),
-                        ) {
-                            Icon(Icons.Default.DeleteForever, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Очистить память очков")
+                            OutlinedButton(
+                                onClick = { showFormatDialog = true },
+                                enabled = !importState.isRunning && state.protocolState == "CONNECTED",
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.45f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A80)),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                            ) {
+                                Icon(Icons.Default.DeleteForever, contentDescription = "Очистить память очков")
+                            }
                         }
                     }
                 }
@@ -1036,10 +1234,21 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
 
             if (files.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "Пока нет скачанных фото и видео",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(44.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        )
+                        Text(
+                            text = "Пока нет скачанных фото и видео",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             } else {
                 LazyVerticalGrid(
@@ -1085,6 +1294,7 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
         ModalBottomSheet(
             onDismissRequest = { if (exportProgress == null) selectedFile = null },
             sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
         ) {
             val isVideo = file.extension.equals("mp4", ignoreCase = true)
 
@@ -1093,7 +1303,7 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1118,7 +1328,7 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                             }
                         },
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error)
+                        Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = AccentRed)
                     }
                 }
 
@@ -1138,50 +1348,112 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                     )
                 }
 
-                Text("Обработка цвета и шумов", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    ColorPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = options.colorPreset == preset,
-                            onClick = { options = options.copy(colorPreset = preset) },
-                            label = { Text(preset.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.weight(1f),
+                // Секция изображения
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, CardBorderColor),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(18.dp))
+                            Text("Изображение", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        SegmentedOptionRow(
+                            items = ColorPreset.entries,
+                            selectedKey = options.colorPreset,
+                            keyOf = { it },
+                            labelOf = { it.label },
+                            onSelect = { options = options.copy(colorPreset = it) },
                         )
+
+                        ToggleOptionRow(
+                            title = "Апскейл 2K (2048×1536)",
+                            checked = options.upscale2K,
+                            onCheckedChange = { options = options.copy(upscale2K = it) },
+                        )
+
+                        if (isVideo) {
+                            ToggleOptionRow(
+                                title = "Стабилизация видео (EIS)",
+                                checked = options.stabilize,
+                                onCheckedChange = { options = options.copy(stabilize = it) },
+                            )
+                        }
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = options.upscale2K,
-                        onCheckedChange = { options = options.copy(upscale2K = it) },
-                    )
-                    Text("Апскейл 2K (2048×1536)")
-                }
-
+                // Секция звука для видео
                 if (isVideo) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = options.stabilize,
-                            onCheckedChange = { options = options.copy(stabilize = it) },
-                        )
-                        Text("Стабилизация видео (EIS)")
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, CardBorderColor),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(18.dp))
+                                Text("Звук видео", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            SegmentedOptionRow(
+                                items = AudioPreset.entries,
+                                selectedKey = options.audioPreset,
+                                keyOf = { it },
+                                labelOf = { it.label },
+                                onSelect = { options = options.copy(audioPreset = it) },
+                            )
+
+                            val fastHint = if (options.requiresAudioReencode && !options.requiresVideoReencode) {
+                                " • Быстрый режим (видео без пережатия)"
+                            } else {
+                                ""
+                            }
+                            Text(
+                                text = options.audioPreset.hint + fastHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = options.deleteDraftAfterSave,
-                        onCheckedChange = { options = options.copy(deleteDraftAfterSave = it) },
-                    )
-                    Text("Удалить черновик после сохранения")
-                }
+                ToggleOptionRow(
+                    title = "Удалить черновик после сохранения",
+                    checked = options.deleteDraftAfterSave,
+                    onCheckedChange = { options = options.copy(deleteDraftAfterSave = it) },
+                )
 
                 exportProgress?.let { prog ->
-                    LinearProgressIndicator(
-                        progress = { prog / 100f },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text("Экспорт в Галерею: $prog%", style = MaterialTheme.typography.bodySmall)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { prog / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                        )
+                        Text(
+                            "Экспорт в Галерею: $prog%",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 Button(
@@ -1206,10 +1478,12 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                         }
                     },
                     enabled = exportProgress == null,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text("Сохранить в Галерею")
+                    Text("Сохранить в Галерею", fontWeight = FontWeight.SemiBold)
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -1235,7 +1509,7 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                         Toast.makeText(context, "Удалено файлов: $deleted", Toast.LENGTH_SHORT).show()
                     },
                 ) {
-                    Text("Удалить", color = MaterialTheme.colorScheme.error)
+                    Text("Удалить", color = AccentRed)
                 }
             },
             dismissButton = {
@@ -1259,7 +1533,7 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                         Toast.makeText(context, "Команда очистки отправлена на очки", Toast.LENGTH_SHORT).show()
                     },
                 ) {
-                    Text("Очистить", color = MaterialTheme.colorScheme.error)
+                    Text("Очистить", color = AccentRed)
                 }
             },
             dismissButton = {
@@ -1268,6 +1542,29 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ToggleOptionRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -1343,8 +1640,9 @@ private fun InlineVideoPlayer(file: File, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 190.dp, max = 280.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(Color.Black)
+                .border(1.dp, CardBorderColor, RoundedCornerShape(16.dp))
                 .clickable { togglePlayback() },
             contentAlignment = Alignment.Center,
         ) {
@@ -1404,7 +1702,7 @@ private fun InlineVideoPlayer(file: File, modifier: Modifier = Modifier) {
             if (!isPlaying) {
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(54.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.65f)),
                     contentAlignment = Alignment.Center,
@@ -1489,8 +1787,9 @@ private fun PhotoPreview(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.Black),
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.Black)
+            .border(1.dp, CardBorderColor, RoundedCornerShape(16.dp)),
         contentAlignment = Alignment.Center,
     ) {
         val display = gradedBmp ?: baseBmp
@@ -1541,14 +1840,12 @@ private fun MediaGridTile(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(4f / 3f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .then(
-                if (isSelected) {
-                    Modifier.border(BorderStroke(3.dp, MaterialTheme.colorScheme.primary), RoundedCornerShape(14.dp))
-                } else {
-                    Modifier
-                },
+            .border(
+                width = if (isSelected) 2.5.dp else 1.dp,
+                color = if (isSelected) AccentBlue else CardBorderColor,
+                shape = RoundedCornerShape(16.dp),
             )
             .combinedClickable(
                 onClick = onClick,
@@ -1568,27 +1865,32 @@ private fun MediaGridTile(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp),
+                    .padding(8.dp),
             ) {
                 Icon(
                     imageVector = Icons.Default.CheckCircle,
                     contentDescription = null,
-                    tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.5f),
+                    tint = if (isSelected) AccentBlue else Color.White.copy(alpha = 0.55f),
                     modifier = Modifier.size(24.dp),
                 )
             }
         }
 
         if (isVideo) {
-            Box(
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Color.Black.copy(alpha = 0.68f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(8.dp),
             ) {
-                Text("ВИДЕО", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                Text(
+                    text = "ВИДЕО",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                )
             }
         }
     }
@@ -1633,30 +1935,39 @@ private fun SettingsSheetContent(
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Настройки", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
-        Row(
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, CardBorderColor),
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Озвучивать имя звонящего", fontWeight = FontWeight.Medium)
-                Text(
-                    "Произносит имя контакта в очки при входящем вызове",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Озвучивать имя звонящего", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Произносит имя контакта в очки при входящем вызове",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = announceCalls,
+                    onCheckedChange = { callAnnouncer.setEnabled(it) },
                 )
             }
-            Switch(
-                checked = announceCalls,
-                onCheckedChange = { callAnnouncer.setEnabled(it) },
-            )
         }
 
-        HorizontalDivider()
+        HorizontalDivider(color = CardBorderColor)
 
         Text("Ассистент Gemini", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
@@ -1665,6 +1976,7 @@ private fun SettingsSheetContent(
             onValueChange = { apiKey = it },
             label = { Text("Gemini API Key") },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -1672,6 +1984,7 @@ private fun SettingsSheetContent(
             onValueChange = { baseUrl = it },
             label = { Text("Прокси / Base URL") },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -1687,6 +2000,7 @@ private fun SettingsSheetContent(
                 )
             },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -1733,12 +2047,12 @@ private fun SettingsSheetContent(
                 Toast.makeText(context, "Настройки ИИ сохранены!", Toast.LENGTH_SHORT).show()
             },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
         ) {
             Text("Сохранить настройки ИИ")
         }
 
-        HorizontalDivider()
+        HorizontalDivider(color = CardBorderColor)
 
         Text("Мини-чат", fontWeight = FontWeight.SemiBold)
         LazyColumn(
@@ -1751,11 +2065,12 @@ private fun SettingsSheetContent(
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = if (msg.isUser) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                            AccentBlue.copy(alpha = 0.2f)
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant
                         },
                     ),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -1777,6 +2092,7 @@ private fun SettingsSheetContent(
                 onValueChange = { promptInput = it },
                 placeholder = { Text("Спросить Gemini...") },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f),
             )
             IconButton(
