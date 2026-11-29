@@ -118,19 +118,27 @@ class IncomingCallAnnouncer private constructor(private val context: Context) {
 
     private fun ensureTts() {
         if (tts != null) return
-        tts = TextToSpeech(context.applicationContext) { status ->
+        var created: TextToSpeech? = null
+        created = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val res = tts?.setLanguage(Locale("ru", "RU"))
+                val res = created?.setLanguage(Locale("ru", "RU"))
                 ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
                 // USAGE_ASSISTANT идёт строго в Bluetooth-гарнитуру и не дублируется на динамик телефона
-                tts?.setAudioAttributes(
+                created?.setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
+            } else {
+                ttsReady = false
+                runCatching { created?.shutdown() }
+                if (tts === created) {
+                    tts = null
+                }
             }
         }
+        tts = created
     }
 
     private fun hasBluetoothAudioOutput(): Boolean {
