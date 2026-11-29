@@ -167,9 +167,18 @@ class TuneBudsWifiImporter private constructor(private val context: Context) {
     @SuppressLint("MissingPermission")
     private suspend fun startLocalHotspot(): HotspotCredentials = suspendCancellableCoroutine { cont ->
         val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val activeReservation = java.util.concurrent.atomic.AtomicReference<WifiManager.LocalOnlyHotspotReservation?>(null)
+        cont.invokeOnCancellation {
+            runCatching { activeReservation.getAndSet(null)?.close() }
+        }
         wifiManager.startLocalOnlyHotspot(
             object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                    if (!cont.isActive) {
+                        runCatching { reservation.close() }
+                        return
+                    }
+                    activeReservation.set(reservation)
                     val ssid: String?
                     val pass: String?
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -184,16 +193,17 @@ class TuneBudsWifiImporter private constructor(private val context: Context) {
                     }
 
                     if (ssid.isNullOrBlank() || pass.isNullOrBlank()) {
-                        reservation.close()
+                        activeReservation.getAndSet(null)?.close()
                         if (cont.isActive) {
                             cont.resumeWithException(IllegalStateException("Не удалось получить SSID/пароль точки доступа"))
                         }
                         return
                     }
                     if (cont.isActive) {
+                        activeReservation.set(null)
                         cont.resume(HotspotCredentials(ssid, pass, reservation))
                     } else {
-                        reservation.close()
+                        activeReservation.getAndSet(null)?.close()
                     }
                 }
 
