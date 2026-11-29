@@ -292,8 +292,13 @@ class TuneBudsWifiImporter private constructor(private val context: Context) {
                     }
                 }
             }
-            if (dest.exists()) dest.delete()
-            tmp.renameTo(dest)
+            if (dest.exists() && !dest.delete()) {
+                throw IllegalStateException("Не удалось заменить существующий файл ${dest.name}")
+            }
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
             onPercent(100)
         }
     }
