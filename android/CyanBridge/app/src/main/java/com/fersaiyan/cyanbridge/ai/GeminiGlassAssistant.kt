@@ -1090,8 +1090,10 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
             pendingSpeech = cleaned
             return
         }
+        acquireTtsWakeLock()
         val res = tts?.speak(cleaned, TextToSpeech.QUEUE_FLUSH, null, "gemini_${System.currentTimeMillis()}")
-        if (res == TextToSpeech.ERROR) {
+        if (res != TextToSpeech.SUCCESS) {
+            releaseTtsWakeLock()
             ttsReady = false
             pendingSpeech = cleaned
             val failed = tts
