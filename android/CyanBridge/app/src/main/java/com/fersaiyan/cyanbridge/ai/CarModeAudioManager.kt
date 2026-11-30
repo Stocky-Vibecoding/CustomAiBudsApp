@@ -62,7 +62,7 @@ class CarModeAudioManager private constructor(private val context: Context) {
                     if (profile == BluetoothProfile.A2DP && proxy is BluetoothA2dp) {
                         val target = resolveGlassesDevice(adapter, proxy, glassesAddress, glassesName)
                         if (target == null) {
-                            _statusMessage.value = "Очки не найдены в профиле A2DP"
+                            _statusMessage.value = "Очки не найдены в профиле A2DP (подключи их сначала)"
                         } else {
                             val ok = toggleA2dpProfile(proxy, target, disconnectA2dp = enabled)
                             _statusMessage.value = when {
@@ -88,6 +88,9 @@ class CarModeAudioManager private constructor(private val context: Context) {
         glassesAddress: String?,
         glassesName: String?,
     ): BluetoothDevice? {
+        if (glassesAddress.isNullOrBlank() && glassesName.isNullOrBlank()) {
+            return null
+        }
         val connected = runCatching { a2dp.connectedDevices }.getOrDefault(emptyList())
         if (!glassesAddress.isNullOrBlank()) {
             connected.firstOrNull { it.address.equals(glassesAddress, ignoreCase = true) }?.let { return it }
@@ -105,7 +108,7 @@ class CarModeAudioManager private constructor(private val context: Context) {
         if (!glassesName.isNullOrBlank()) {
             bonded.firstOrNull { it.name.orEmpty().contains(glassesName, ignoreCase = true) }?.let { return it }
         }
-        return connected.firstOrNull()
+        return null
     }
 
     private fun toggleA2dpProfile(

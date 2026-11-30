@@ -1,5 +1,6 @@
 package com.fersaiyan.cyanbridge.ui
 
+import android.content.Context
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.fersaiyan.cyanbridge.ai.CarModeAudioManager
@@ -16,8 +17,11 @@ class CarModeTileService : TileService() {
         super.onClick()
         val carMode = CarModeAudioManager.getInstance(applicationContext)
         val tuneBuds = TuneBudsManager.getInstance(applicationContext)
+        val prefs = applicationContext.getSharedPreferences("aibuds_ui_prefs", Context.MODE_PRIVATE)
+        val address = tuneBuds.state.value.deviceAddress ?: prefs.getString("last_mac", null)
+        val name = tuneBuds.state.value.deviceName ?: prefs.getString("last_name", null)
         val nextEnabled = !carMode.isCarModeEnabled.value
-        carMode.setCarMode(nextEnabled, tuneBuds.state.value.deviceAddress)
+        carMode.setCarMode(nextEnabled, address, name)
         syncTileState()
     }
 
