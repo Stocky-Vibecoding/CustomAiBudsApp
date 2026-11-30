@@ -69,9 +69,15 @@ class TuneBudsProtocolTest {
     }
 
     @Test
-    fun decoderSkipsAiEnvelopeWithoutTreatingItAsCommandFrame() {
+    fun decoderParsesAiEnvelopeAndFollowingCommandFrame() {
         val decoder = TuneBudsFrameDecoder()
-        val aiEnvelope = byteArrayOf(0x55, 0xAA.toByte(), 1, 2, 3, 0xA5.toByte(), 0x5A)
+        val aiEnvelope = byteArrayOf(
+            0x55, 0xAA.toByte(),
+            1,
+            0x00, 0x02,
+            0x10, 0x20,
+            0xA5.toByte(), 0x5A,
+        )
         val response = TuneBudsProtocol.encode(
             command = TuneBudsProtocol.CMD_WORK_STATE,
             payload = byteArrayOf(3),
@@ -80,8 +86,11 @@ class TuneBudsProtocolTest {
 
         val frames = decoder.append(aiEnvelope + response)
 
-        assertEquals(1, frames.size)
-        assertEquals(3, TuneBudsProtocol.parseStatus(frames.single().payload))
+        assertEquals(2, frames.size)
+        assertEquals(TuneBudsProtocol.CMD_AI_ENVELOPE, frames[0].command)
+        assertArrayEquals(byteArrayOf(0x10, 0x20), frames[0].payload)
+        assertEquals(TuneBudsProtocol.CMD_WORK_STATE, frames[1].command)
+        assertEquals(3, TuneBudsProtocol.parseStatus(frames[1].payload))
         assertEquals(0, decoder.malformedFrameCount)
     }
 

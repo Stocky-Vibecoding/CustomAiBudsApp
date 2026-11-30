@@ -1,13 +1,21 @@
-name: Build Custom AIBuds APK
+name: Build & Release AiBuds Studio APK
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Тег релиза (например v2.4.0). Если пусто — только сборка APK без публикации Release'
+        required: false
+        default: ''
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -24,14 +32,65 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Test and Build Debug APK
+      - name: Test and Build Release APK
         working-directory: android/CyanBridge
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease
 
-      - name: Upload APK
+      - name: Prepare named APK
+        id: apk
+        run: |
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/CyanBridge/app/build.gradle | head -n 1)
+          APK_NAME="AiBuds-Studio-v${VERSION}.apk"
+          mkdir -p dist
+          cp android/CyanBridge/app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+          SIZE_MB=$(du -m "dist/${APK_NAME}" | cut -f1)
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "size_mb=${SIZE_MB}" >> "$GITHUB_OUTPUT"
+          ls -lh "dist/${APK_NAME}"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: custom-aibuds-debug-apk
-          path: android/CyanBridge/app/build/outputs/apk/debug/*.apk
+          name: ${{ steps.apk.outputs.apk_name }}
+          path: dist/${{ steps.apk.outputs.apk_name }}
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          APK_PATH="dist/${{ steps.apk.outputs.apk_name }}"
+          NOTES=$(cat <<'EOF'
+          ## AiBuds Studio
+
+          Лёгкая сборка для умных очков на базе **Bluetrum AB Mate / TuneBuds** (копии Meta / XK One Pro и аналоги на родном приложении AiBuds).
+
+          ### Что нового в этом релизе
+          - **Обработка звука в видео (DSP):** пресеты **«Антиперегруз»** (HPF 90 Гц, адаптивный de-clipping/de-harsh, мягкий лимитер) и **«Голос / авто»** (HPF 140 Гц, компрессор) через Media3 `BaseAudioProcessor`
+          - **Быстрый transmux видео:** если выбрана только обработка звука, видеодорожка не пережимается
+          - **Лёгкая архитектура:** вырезаны лишние модули базового CyanBridge, фоновые службы и тяжёлые локальные рантаймы
+          - **Встроенный BLE-сканер:** поиск и подключение новых очков прямо в приложении с автовычислением Classic MAC
+          - **Обновлённый тёмный Material 3 интерфейс** и корректное название **AiBuds Studio** при установке
+          - **Исправления:** учёт EXIF-ориентации фото в превью и экспорте, автовосстановление TTS, очистка `.part` и закрытие hotspot при отмене
+
+          ### Установка
+          1. Скачай файл **AiBuds-Studio-v${{ steps.apk.outputs.version }}.apk** ниже и установи на Android 9+.
+          2. Подключи очки через **Подключить → Поиск (BLE)** или из списка сопряжённых устройств.
+          3. Для ИИ-ассистента укажи свой Gemini API-ключ в настройках (шестерёнка в правом верхнем углу).
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --clobber
+            gh release edit "$TAG" --title "AiBuds Studio ${TAG}" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$APK_PATH" \
+              --title "AiBuds Studio ${TAG}" \
+              --notes "$NOTES"
+          fi
