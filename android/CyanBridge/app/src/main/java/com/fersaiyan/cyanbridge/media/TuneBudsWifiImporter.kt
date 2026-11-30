@@ -60,7 +60,10 @@ class TuneBudsWifiImporter private constructor(private val context: Context) {
     private val _state = MutableStateFlow(ImportProgressState())
     val state: StateFlow<ImportProgressState> = _state.asStateFlow()
 
-    fun getMediaDir(): File = File(context.getExternalFilesDir(null), "AiBudsMedia").apply { mkdirs() }
+    fun getMediaDir(): File {
+        val base = context.getExternalFilesDir(null) ?: context.filesDir
+        return File(base, "AiBudsMedia").apply { mkdirs() }
+    }
 
     suspend fun startImport(tuneBuds: TuneBudsManager) {
         if (_state.value.isRunning) return
