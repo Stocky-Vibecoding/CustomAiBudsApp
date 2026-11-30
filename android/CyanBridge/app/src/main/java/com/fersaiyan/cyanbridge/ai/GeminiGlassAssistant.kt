@@ -1,4 +1,3 @@
-// File: repo://Stocky-Vibecoding/CustomAiBudsApp/sha/dbef44a353ee5f0d72a6010f2abcdacaf7b1b71b/contents/android/CyanBridge/app/src/main/java/com/fersaiyan/cyanbridge/ai/GeminiGlassAssistant.kt
 package com.fersaiyan.cyanbridge.ai
 
 import android.Manifest
