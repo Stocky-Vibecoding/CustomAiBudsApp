@@ -1029,8 +1029,22 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
         .trim()
 
     fun speak(text: String) {
-        if (!ttsReady) return
-        tts?.speak(cleanForSpeech(text), TextToSpeech.QUEUE_FLUSH, null, "gemini_${System.currentTimeMillis()}")
+        val cleaned = cleanForSpeech(text)
+        if (cleaned.isBlank()) return
+        ensureTts()
+        if (!ttsReady) {
+            pendingSpeech = cleaned
+            return
+        }
+        val res = tts?.speak(cleaned, TextToSpeech.QUEUE_FLUSH, null, "gemini_${System.currentTimeMillis()}")
+        if (res == TextToSpeech.ERROR) {
+            ttsReady = false
+            pendingSpeech = cleaned
+            val failed = tts
+            tts = null
+            runCatching { failed?.shutdown() }
+            ensureTts()
+        }
     }
 
     private fun appendMessage(isUser: Boolean, text: String, hasPhoto: Boolean = false) {
