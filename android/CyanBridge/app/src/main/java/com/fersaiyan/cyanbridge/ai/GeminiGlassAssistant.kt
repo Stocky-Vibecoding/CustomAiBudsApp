@@ -441,6 +441,7 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
                 }
 
                 tts?.stop()
+                releaseTtsWakeLock()
                 if (confirmWithGlasses) {
                     tuneBudsManager.setAiChatState(TuneBudsProtocol.AI_CHAT_OPEN_SCO)
                 }
