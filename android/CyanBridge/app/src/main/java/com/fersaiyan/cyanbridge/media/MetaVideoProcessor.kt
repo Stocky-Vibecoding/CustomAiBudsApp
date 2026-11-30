@@ -501,12 +501,14 @@ class MetaVideoProcessor(private val context: Context) {
         coroutineScope {
             val progressHolder = ProgressHolder()
             var progressJob: Job? = null
+            var exportFinished = false
 
             suspendCancellableCoroutine<Unit> { cont ->
                 val transformer = transformerBuilder
                     .addListener(
                         object : Transformer.Listener {
                             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                exportFinished = true
                                 progressJob?.cancel()
                                 onProgress(100)
                                 if (cont.isActive) cont.resume(Unit)
@@ -517,6 +519,7 @@ class MetaVideoProcessor(private val context: Context) {
                                 exportResult: ExportResult,
                                 exportException: ExportException,
                             ) {
+                                exportFinished = true
                                 progressJob?.cancel()
                                 if (cont.isActive) cont.resumeWithException(exportException)
                             }
@@ -525,19 +528,22 @@ class MetaVideoProcessor(private val context: Context) {
                     .build()
 
                 cont.invokeOnCancellation {
+                    exportFinished = true
                     progressJob?.cancel()
                     transformer.cancel()
                 }
 
                 transformer.start(editedMediaItem, outputFile.absolutePath)
 
-                progressJob = launch {
-                    while (isActive) {
-                        val state = transformer.getProgress(progressHolder)
-                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            onProgress(progressHolder.progress.coerceIn(0, 99))
+                if (!exportFinished) {
+                    progressJob = launch {
+                        while (isActive && !exportFinished) {
+                            val state = transformer.getProgress(progressHolder)
+                            if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                onProgress(progressHolder.progress.coerceIn(0, 99))
+                            }
+                            delay(150L)
                         }
-                        delay(150L)
                     }
                 }
             }
