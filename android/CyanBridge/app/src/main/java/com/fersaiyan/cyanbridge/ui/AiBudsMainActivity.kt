@@ -1763,11 +1763,18 @@ private fun PhotoPreview(
     preset: ColorPreset,
     modifier: Modifier = Modifier,
 ) {
-    val baseBmp by produceState<Bitmap?>(initialValue = null, key1 = file.absolutePath) {
+    val baseBmp by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = file.absolutePath,
+        key2 = file.lastModified(),
+    ) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeFile(file.absolutePath, opts)
+                val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+                val oriented = processor.applyExifOrientation(decoded, file)
+                if (oriented !== decoded) decoded.recycle()
+                oriented
             }.getOrNull()
         }
     }
@@ -1816,7 +1823,11 @@ private fun MediaGridTile(
     onLongClick: () -> Unit,
 ) {
     val isVideo = file.extension.equals("mp4", ignoreCase = true)
-    val thumb by produceState<Bitmap?>(initialValue = null, key1 = file.absolutePath) {
+    val thumb by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = file.absolutePath,
+        key2 = file.lastModified(),
+    ) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 if (isVideo) {
