@@ -276,30 +276,34 @@ class TuneBudsWifiImporter private constructor(private val context: Context) {
             val body = resp.body ?: throw IllegalStateException("Пустой ответ для ${dest.name}")
             val total = body.contentLength()
             val tmp = File(dest.parentFile, "${dest.name}.part")
-
-            body.byteStream().use { input ->
-                FileOutputStream(tmp).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var readTotal = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        readTotal += read
-                        if (total > 0L) {
-                            onPercent(((readTotal * 100L) / total).toInt().coerceIn(0, 100))
+            try {
+                body.byteStream().use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var readTotal = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            readTotal += read
+                            if (total > 0L) {
+                                onPercent(((readTotal * 100L) / total).toInt().coerceIn(0, 100))
+                            }
                         }
                     }
                 }
+                if (dest.exists() && !dest.delete()) {
+                    throw IllegalStateException("Не удалось заменить существующий файл ${dest.name}")
+                }
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                onPercent(100)
+            } catch (err: Throwable) {
+                runCatching { if (tmp.exists()) tmp.delete() }
+                throw err
             }
-            if (dest.exists() && !dest.delete()) {
-                throw IllegalStateException("Не удалось заменить существующий файл ${dest.name}")
-            }
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-            onPercent(100)
         }
     }
 }
