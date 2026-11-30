@@ -3,6 +3,9 @@ package com.fersaiyan.cyanbridge.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,6 +16,8 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import android.view.TextureView
 import android.widget.Toast
@@ -139,6 +144,7 @@ import com.fersaiyan.cyanbridge.ai.GeminiConfig
 import com.fersaiyan.cyanbridge.ai.GeminiGlassAssistant
 import com.fersaiyan.cyanbridge.ai.IncomingCallAnnouncer
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager
+import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsProtocol
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsState
 import com.fersaiyan.cyanbridge.media.AudioPreset
 import com.fersaiyan.cyanbridge.media.ColorPreset
@@ -157,6 +163,17 @@ private val CardBorderColor = Color.White.copy(alpha = 0.08f)
 private val AccentBlue = Color(0xFF5B9BFF)
 private val AccentEmerald = Color(0xFF34D399)
 private val AccentRed = Color(0xFFEF5350)
+
+private val TUNEBUDS_COMPANY_IDS = setOf(0x475A, 0x455A, 0x535A, 0x4D5A)
+private const val TUNEBUDS_SERVICE_UUID = "0000fdb3-0000-1000-8000-00805f9b34fb"
+
+private data class BleFoundDevice(
+    val bleAddress: String,
+    val connectAddress: String,
+    val displayName: String,
+    val rssi: Int,
+    val isTuneBuds: Boolean,
+)
 
 class AiBudsMainActivity : ComponentActivity() {
     private lateinit var tuneBuds: TuneBudsManager
@@ -360,8 +377,8 @@ private fun DeviceTab(
     var showConnectDialog by remember { mutableStateOf(false) }
 
     val prefs = remember { context.getSharedPreferences("aibuds_ui_prefs", Context.MODE_PRIVATE) }
-    val savedMac = remember { prefs.getString("last_mac", null) }
-    val savedName = remember { prefs.getString("last_name", null) }
+    var savedMac by remember { mutableStateOf(prefs.getString("last_mac", null)) }
+    var savedName by remember { mutableStateOf(prefs.getString("last_name", null)) }
     val isConnected = state.protocolState == "CONNECTED"
     val activeName = state.deviceName ?: savedName
 
@@ -525,7 +542,7 @@ private fun DeviceTab(
                             }
                             if (!savedMac.isNullOrBlank()) {
                                 OutlinedButton(
-                                    onClick = { tuneBuds.connect(savedMac, savedName) },
+                                    onClick = { tuneBuds.connect(savedMac!!, savedName) },
                                     shape = RoundedCornerShape(14.dp),
                                     border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.45f)),
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -803,70 +820,364 @@ private fun DeviceTab(
     }
 
     if (showConnectDialog) {
-        val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val bonded = runCatching { btManager?.adapter?.bondedDevices?.toList().orEmpty() }.getOrDefault(emptyList())
+        ConnectGlassesDialog(
+            onDismiss = { showConnectDialog = false },
+            onSelectDevice = { address, name ->
+                prefs.edit()
+                    .putString("last_mac", address)
+                    .putString("last_name", name)
+                    .apply()
+                savedMac = address
+                savedName = name
+                tuneBuds.connect(address, name)
+                showConnectDialog = false
+            },
+        )
+    }
+}
 
-        AlertDialog(
-            onDismissRequest = { showConnectDialog = false },
-            title = { Text("Выбери очки (Bluetooth)") },
-            text = {
-                if (bonded.isEmpty()) {
-                    Text("Нет сопряжённых Bluetooth-устройств или не выдано разрешение Bluetooth.")
+@SuppressLint("MissingPermission")
+@Composable
+private fun ConnectGlassesDialog(
+    onDismiss: () -> Unit,
+    onSelectDevice: (address: String, name: String) -> Unit,
+) {
+    val context = LocalContext.current
+    val btManager = remember { context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager }
+    val adapter = btManager?.adapter
+
+    var tabIndex by remember { mutableIntStateOf(0) }
+    var bleDevices by remember { mutableStateOf<Map<String, BleFoundDevice>>(emptyMap()) }
+    var isScanning by remember { mutableStateOf(false) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+    var scanNonce by remember { mutableIntStateOf(0) }
+
+    val hasConnectPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+        PackageManager.PERMISSION_GRANTED
+    val hasScanPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) ==
+            PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    val bonded = remember(hasConnectPerm) {
+        if (hasConnectPerm && adapter?.isEnabled == true) {
+            runCatching { adapter.bondedDevices?.toList().orEmpty() }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+    }
+
+    // Встроенный BLE-сканер для поиска новых очков TuneBuds/AB Mate с вычислением Classic MAC
+    DisposableEffect(tabIndex, scanNonce) {
+        if (tabIndex != 1) {
+            isScanning = false
+            return@DisposableEffect onDispose {}
+        }
+        if (adapter == null || !adapter.isEnabled) {
+            scanError = "Включи Bluetooth на телефоне"
+            isScanning = false
+            return@DisposableEffect onDispose {}
+        }
+        if (!hasScanPerm) {
+            scanError = "Нет разрешения на сканирование Bluetooth"
+            isScanning = false
+            return@DisposableEffect onDispose {}
+        }
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            scanError = "BLE-сканер недоступен"
+            isScanning = false
+            return@DisposableEffect onDispose {}
+        }
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        scanError = null
+        bleDevices = emptyMap()
+        isScanning = true
+
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val parsed = parseBleResult(result, hasConnectPerm) ?: return
+                mainHandler.post {
+                    val existing = bleDevices[parsed.connectAddress]
+                    val merged = if (existing != null) {
+                        existing.copy(
+                            displayName = if (existing.displayName.startsWith("AI Glasses") && !parsed.displayName.startsWith("AI Glasses")) {
+                                parsed.displayName
+                            } else {
+                                existing.displayName
+                            },
+                            rssi = parsed.rssi,
+                            isTuneBuds = existing.isTuneBuds || parsed.isTuneBuds,
+                        )
+                    } else {
+                        parsed
+                    }
+                    bleDevices = bleDevices + (merged.connectAddress to merged)
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                mainHandler.post {
+                    isScanning = false
+                    scanError = "Ошибка BLE-сканирования (код $errorCode)"
+                }
+            }
+        }
+
+        val stopRunnable = Runnable {
+            runCatching { scanner.stopScan(callback) }
+            isScanning = false
+        }
+
+        runCatching {
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
+            scanner.startScan(null, settings, callback)
+            mainHandler.postDelayed(stopRunnable, 15_000L)
+        }.onFailure { err ->
+            isScanning = false
+            scanError = err.message ?: "Не удалось запустить BLE-поиск"
+        }
+
+        onDispose {
+            mainHandler.removeCallbacks(stopRunnable)
+            runCatching { scanner.stopScan(callback) }
+            isScanning = false
+        }
+    }
+
+    val sortedBle = remember(bleDevices) {
+        bleDevices.values.sortedWith(
+            compareByDescending<BleFoundDevice> { it.isTuneBuds }
+                .thenByDescending { it.rssi },
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Подключение очков") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SegmentedOptionRow(
+                    items = listOf(0 to "Сопряжённые", 1 to "Поиск (BLE)"),
+                    selectedKey = tabIndex,
+                    keyOf = { it.first },
+                    labelOf = { it.second },
+                    onSelect = { tabIndex = it.first },
+                )
+
+                if (tabIndex == 0) {
+                    if (bonded.isEmpty()) {
+                        Text(
+                            text = if (adapter?.isEnabled != true) {
+                                "Включи Bluetooth на телефоне."
+                            } else {
+                                "Нет сопряжённых устройств. Перейди на вкладку «Поиск (BLE)»."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.height(260.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(bonded, key = { it.address }) { device ->
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onSelectDevice(device.address, device.name ?: "AI Glasses")
+                                        },
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(device.name ?: "Без имени", fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            device.address,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.height(260.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        items(bonded, key = { it.address }) { device ->
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val name = device.name ?: "AI Glasses"
-                                        prefs.edit()
-                                            .putString("last_mac", device.address)
-                                            .putString("last_name", name)
-                                            .apply()
-                                        tuneBuds.connect(device.address, name)
-                                        showConnectDialog = false
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (isScanning) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            }
+                            Text(
+                                text = scanError ?: if (isScanning) "Поиск очков рядом..." else "Найдено: ${sortedBle.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (scanError != null) Color(0xFFFF8A80) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = { scanNonce++ }) {
+                            Text("Ещё раз")
+                        }
+                    }
+
+                    if (sortedBle.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (isScanning) "Убедись, что очки включены" else "Устройства не найдены",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.height(220.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(sortedBle, key = { it.connectAddress }) { item ->
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (item.isTuneBuds) {
+                                            AccentEmerald.copy(alpha = 0.12f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                    ),
+                                    border = if (item.isTuneBuds) {
+                                        BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.4f))
+                                    } else {
+                                        null
                                     },
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text(device.name ?: "Без имени", fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        device.address,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onSelectDevice(item.connectAddress, item.displayName)
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = item.displayName,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (item.isTuneBuds) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = AccentEmerald.copy(alpha = 0.22f),
+                                                    ) {
+                                                        Text(
+                                                            text = "Очки",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = AccentEmerald,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = item.connectAddress,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Text(
+                                            text = "${item.rssi} dBm",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showConnectDialog = false
-                        runCatching {
-                            context.startActivity(
-                                Intent().setClassName(context, "com.fersaiyan.cyanbridge.ui.DeviceBindActivity"),
-                            )
-                        }
-                    },
-                ) {
-                    Text("Поиск новых (BLE)")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть")
+            }
+        },
+    )
+}
+
+@SuppressLint("MissingPermission")
+private fun parseBleResult(result: ScanResult, hasConnectPerm: Boolean): BleFoundDevice? {
+    val bleAddress = result.device?.address ?: return null
+    val record = result.scanRecord
+    val advertisedName = record?.deviceName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: if (hasConnectPerm) runCatching { result.device?.name?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull() else null
+
+    var isTuneBuds = false
+    var derivedClassicAddress: String? = null
+
+    val msd = record?.manufacturerSpecificData
+    if (msd != null) {
+        for (i in 0 until msd.size()) {
+            val companyId = msd.keyAt(i)
+            if (companyId in TUNEBUDS_COMPANY_IDS) {
+                isTuneBuds = true
+                val data = msd.valueAt(i)
+                if (data != null && data.size >= 9) {
+                    derivedClassicAddress = runCatching {
+                        TuneBudsProtocol.deriveClassicAddress(data)
+                    }.getOrNull()
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConnectDialog = false }) {
-                    Text("Закрыть")
-                }
-            },
-        )
+                break
+            }
+        }
     }
+
+    if (!isTuneBuds) {
+        val hasService = record?.serviceUuids?.any {
+            it.uuid.toString().equals(TUNEBUDS_SERVICE_UUID, ignoreCase = true)
+        } == true
+        if (hasService) isTuneBuds = true
+    }
+
+    // Отсекаем безымянный BLE-шум, но всегда показываем распознанные очки
+    if (!isTuneBuds && advertisedName.isNullOrBlank()) return null
+
+    return BleFoundDevice(
+        bleAddress = bleAddress,
+        connectAddress = derivedClassicAddress ?: bleAddress,
+        displayName = advertisedName ?: "AI Glasses",
+        rssi = result.rssi,
+        isTuneBuds = isTuneBuds,
+    )
 }
 
 @Composable
