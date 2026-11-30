@@ -210,6 +210,13 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
     private var ttsReady = false
     @Volatile
     private var pendingSpeech: String? = null
+    private val ttsWakeLock: PowerManager.WakeLock? by lazy {
+        runCatching {
+            powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AiBuds:TtsPlayback").apply {
+                setReferenceCounted(false)
+            }
+        }.getOrNull()
+    }
     private var glassesListenerJob: Job? = null
     private var activeVoiceJob: Job? = null
     private var stopCaptureSignal: CompletableDeferred<Unit>? = null
@@ -234,13 +241,40 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
+                created?.setOnUtteranceProgressListener(
+                    object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) = Unit
+                        override fun onDone(utteranceId: String?) {
+                            releaseTtsWakeLock()
+                        }
+
+                        @Deprecated("Deprecated in Android API")
+                        override fun onError(utteranceId: String?) {
+                            releaseTtsWakeLock()
+                        }
+
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            releaseTtsWakeLock()
+                        }
+                    },
+                )
                 val queued = pendingSpeech
                 pendingSpeech = null
                 if (ttsReady && !queued.isNullOrBlank()) {
-                    created?.speak(queued, TextToSpeech.QUEUE_FLUSH, null, "gemini_${System.currentTimeMillis()}")
+                    acquireTtsWakeLock()
+                    val speakRes = created?.speak(
+                        queued,
+                        TextToSpeech.QUEUE_FLUSH,
+                        null,
+                        "gemini_${System.currentTimeMillis()}",
+                    )
+                    if (speakRes != TextToSpeech.SUCCESS) {
+                        releaseTtsWakeLock()
+                    }
                 }
             } else {
                 ttsReady = false
+                releaseTtsWakeLock()
                 runCatching { created?.shutdown() }
                 if (tts === created) {
                     tts = null
@@ -248,6 +282,17 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
             }
         }
         tts = created
+    }
+
+    private fun acquireTtsWakeLock() {
+        runCatching { ttsWakeLock?.acquire(30_000L) }
+    }
+
+    private fun releaseTtsWakeLock() {
+        runCatching {
+            val wl = ttsWakeLock
+            if (wl != null && wl.isHeld) wl.release()
+        }
     }
 
     fun updateConfig(newConfig: GeminiConfig) {
