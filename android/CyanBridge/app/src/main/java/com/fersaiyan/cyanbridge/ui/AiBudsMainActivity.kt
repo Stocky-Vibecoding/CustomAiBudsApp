@@ -14,10 +14,13 @@ import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.Surface
 import android.view.TextureView
 import android.widget.Toast
@@ -55,6 +58,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
@@ -74,7 +78,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
@@ -181,6 +184,7 @@ class AiBudsMainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyLockScreenPolicy(intent)
 
         val perms = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -238,6 +242,7 @@ class AiBudsMainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyLockScreenPolicy(intent)
         if (intent.action == Intent.ACTION_VOICE_COMMAND && ::gemini.isInitialized && ::tuneBuds.isInitialized) {
             gemini.triggerFromVoiceButton(tuneBuds)
         }
@@ -247,6 +252,12 @@ class AiBudsMainActivity : ComponentActivity() {
         super.onResume()
         if (::tuneBuds.isInitialized && tuneBuds.isConnected()) {
             tuneBuds.refreshStatus()
+        }
+    }
+
+    private fun applyLockScreenPolicy(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VOICE_COMMAND && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
         }
     }
 }
@@ -1368,15 +1379,20 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
     val selectionMode = selectedPaths.isNotEmpty()
 
     fun reloadFiles() {
-        val rootDir = context.getExternalFilesDir(null)
-        files = if (rootDir != null && rootDir.exists()) {
-            rootDir.walkTopDown()
-                .filter { it.isFile && it.extension.lowercase() in setOf("jpg", "jpeg", "png", "mp4") }
-                .sortedByDescending { it.lastModified() }
-                .toList()
-        } else {
-            emptyList()
-        }
+        val roots = listOfNotNull(
+            context.getExternalFilesDir(null),
+            importer.getMediaDir(),
+        ).distinctBy { it.absolutePath }
+
+        files = roots
+            .filter { it.exists() }
+            .flatMap { root ->
+                root.walkTopDown()
+                    .filter { it.isFile && it.extension.lowercase() in setOf("jpg", "jpeg", "png", "mp4") }
+                    .toList()
+            }
+            .distinctBy { it.absolutePath }
+            .sortedByDescending { it.lastModified() }
         selectedPaths = selectedPaths.intersect(files.map { it.absolutePath }.toSet())
     }
 
@@ -1573,6 +1589,7 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                         val isSelected = file.absolutePath in selectedPaths
                         MediaGridTile(
                             file = file,
+                            processor = processor,
                             selectionMode = selectionMode,
                             isSelected = isSelected,
                             onClick = {
@@ -1608,6 +1625,7 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
             containerColor = MaterialTheme.colorScheme.surface,
         ) {
             val isVideo = file.extension.equals("mp4", ignoreCase = true)
+            val isExporting = exportProgress != null
 
             Column(
                 modifier = Modifier
@@ -1646,6 +1664,7 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                 if (isVideo) {
                     InlineVideoPlayer(
                         file = file,
+                        isExporting = isExporting,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
@@ -1771,6 +1790,10 @@ private fun MediaTab(state: TuneBudsState, tuneBuds: TuneBudsManager) {
                     onClick = {
                         scope.launch {
                             exportProgress = 0
+                            if (isVideo) {
+                                // Даём InlineVideoPlayer освободить MediaPlayer и аппаратный декодер до старта Transformer
+                                delay(80L)
+                            }
                             runCatching {
                                 if (isVideo) {
                                     processor.exportVideoToGallery(file, options) { exportProgress = it }
@@ -1880,7 +1903,11 @@ private fun ToggleOptionRow(
 }
 
 @Composable
-private fun InlineVideoPlayer(file: File, modifier: Modifier = Modifier) {
+private fun InlineVideoPlayer(
+    file: File,
+    isExporting: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val lifecycleOwner = context as? LifecycleOwner
 
@@ -1892,7 +1919,17 @@ private fun InlineVideoPlayer(file: File, modifier: Modifier = Modifier) {
     var isScrubbing by remember(file.absolutePath) { mutableStateOf(false) }
     var scrubMs by remember(file.absolutePath) { mutableFloatStateOf(0f) }
 
+    fun releasePlayer() {
+        runCatching {
+            playerRef?.stop()
+            playerRef?.release()
+        }
+        playerRef = null
+        isPlaying = false
+    }
+
     fun togglePlayback() {
+        if (isExporting) return
         val mp = playerRef ?: return
         runCatching {
             if (mp.isPlaying) {
@@ -1902,6 +1939,12 @@ private fun InlineVideoPlayer(file: File, modifier: Modifier = Modifier) {
                 mp.start()
                 isPlaying = true
             }
+        }
+    }
+
+    LaunchedEffect(isExporting) {
+        if (isExporting) {
+            releasePlayer()
         }
     }
 
@@ -1920,16 +1963,12 @@ private fun InlineVideoPlayer(file: File, modifier: Modifier = Modifier) {
         lifecycleOwner?.lifecycle?.addObserver(observer)
         onDispose {
             lifecycleOwner?.lifecycle?.removeObserver(observer)
-            runCatching {
-                playerRef?.stop()
-                playerRef?.release()
-            }
-            playerRef = null
+            releasePlayer()
         }
     }
 
-    LaunchedEffect(playerRef, isPlaying, isScrubbing) {
-        while (isActive && isPlaying) {
+    LaunchedEffect(playerRef, isPlaying, isScrubbing, isExporting) {
+        while (isActive && isPlaying && !isExporting) {
             val mp = playerRef
             if (mp != null && !isScrubbing) {
                 runCatching {
@@ -1954,71 +1993,81 @@ private fun InlineVideoPlayer(file: File, modifier: Modifier = Modifier) {
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color.Black)
                 .border(1.dp, CardBorderColor, RoundedCornerShape(16.dp))
-                .clickable { togglePlayback() },
+                .clickable(enabled = !isExporting) { togglePlayback() },
             contentAlignment = Alignment.Center,
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).apply {
-                        var activeSurface: Surface? = null
-                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                runCatching {
-                                    val surface = Surface(st)
-                                    activeSurface = surface
-                                    val mp = MediaPlayer().apply {
-                                        setDataSource(file.absolutePath)
-                                        setSurface(surface)
-                                        isLooping = true
-                                        setOnVideoSizeChangedListener { _, vw, vh ->
-                                            if (vw > 0 && vh > 0) {
-                                                videoRatio = vw.toFloat() / vh.toFloat()
-                                            }
-                                        }
-                                        setOnPreparedListener { readyMp ->
-                                            durationMs = readyMp.duration.coerceAtLeast(0)
-                                            positionMs = 0
-                                            readyMp.start()
-                                            isPlaying = true
-                                        }
-                                        prepareAsync()
-                                    }
-                                    playerRef = mp
-                                }
-                            }
-
-                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
-
-                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                runCatching {
-                                    playerRef?.stop()
-                                    playerRef?.release()
-                                }
-                                playerRef = null
-                                isPlaying = false
-                                runCatching { activeSurface?.release() }
-                                activeSurface = null
-                                return true
-                            }
-
-                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(videoRatio.coerceIn(0.6f, 2.2f)),
-            )
-
-            if (!isPlaying) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.65f)),
-                    contentAlignment = Alignment.Center,
+            if (isExporting) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(24.dp),
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Воспроизвести", tint = Color.White)
+                    CircularProgressIndicator(modifier = Modifier.size(30.dp), strokeWidth = 2.5.dp)
+                    Text(
+                        text = "Плеер остановлен на время экспорта",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            var activeSurface: Surface? = null
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                    runCatching {
+                                        val surface = Surface(st)
+                                        activeSurface = surface
+                                        val mp = MediaPlayer().apply {
+                                            setDataSource(file.absolutePath)
+                                            setSurface(surface)
+                                            isLooping = true
+                                            setOnVideoSizeChangedListener { _, vw, vh ->
+                                                if (vw > 0 && vh > 0) {
+                                                    videoRatio = vw.toFloat() / vh.toFloat()
+                                                }
+                                            }
+                                            setOnPreparedListener { readyMp ->
+                                                durationMs = readyMp.duration.coerceAtLeast(0)
+                                                positionMs = 0
+                                                readyMp.start()
+                                                isPlaying = true
+                                            }
+                                            prepareAsync()
+                                        }
+                                        playerRef = mp
+                                    }
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+
+                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    releasePlayer()
+                                    runCatching { activeSurface?.release() }
+                                    activeSurface = null
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(videoRatio.coerceIn(0.6f, 2.2f)),
+                )
+
+                if (!isPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.65f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Воспроизвести", tint = Color.White)
+                    }
                 }
             }
         }
@@ -2030,6 +2079,7 @@ private fun InlineVideoPlayer(file: File, modifier: Modifier = Modifier) {
         ) {
             IconButton(
                 onClick = { togglePlayback() },
+                enabled = !isExporting,
                 modifier = Modifier.size(34.dp),
             ) {
                 Icon(
@@ -2054,7 +2104,7 @@ private fun InlineVideoPlayer(file: File, modifier: Modifier = Modifier) {
                     isScrubbing = false
                 },
                 valueRange = 0f..maxMs,
-                enabled = durationMs > 0,
+                enabled = durationMs > 0 && !isExporting,
                 modifier = Modifier.weight(1f),
             )
 
@@ -2128,6 +2178,7 @@ private fun PhotoPreview(
 @Composable
 private fun MediaGridTile(
     file: File,
+    processor: MetaVideoProcessor,
     selectionMode: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
@@ -2152,7 +2203,10 @@ private fun MediaGridTile(
                     }
                 } else {
                     val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                    val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+                    val oriented = processor.applyExifOrientation(decoded, file)
+                    if (oriented !== decoded) decoded.recycle()
+                    oriented
                 }
             }.getOrNull()
         }
@@ -2218,6 +2272,7 @@ private fun MediaGridTile(
     }
 }
 
+@SuppressLint("BatteryLife")
 @Composable
 private fun SettingsSheetContent(
     gemini: GeminiGlassAssistant,
@@ -2225,6 +2280,22 @@ private fun SettingsSheetContent(
     callAnnouncer: IncomingCallAnnouncer,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = context as? LifecycleOwner
+    val powerManager = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
+    var isIgnoringBatteryOpt by remember {
+        mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isIgnoringBatteryOpt = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
+
     val cfg by gemini.config.collectAsState()
     val activeModel by gemini.activeModel.collectAsState()
     val messages by gemini.messages.collectAsState()
@@ -2286,6 +2357,78 @@ private fun SettingsSheetContent(
                     checked = announceCalls,
                     onCheckedChange = { callAnnouncer.setEnabled(it) },
                 )
+            }
+        }
+
+        // Оптимизация батареи — важна для Gemini и Bluetooth на заблокированном экране
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(
+                1.dp,
+                if (isIgnoringBatteryOpt) AccentEmerald.copy(alpha = 0.35f) else CardBorderColor,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Работа в фоне (заблокированный экран)", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (isIgnoringBatteryOpt) {
+                                "Оптимизация батареи отключена — Gemini и связь с очками активны в фоне"
+                            } else {
+                                "Отключи оптимизацию батареи, чтобы Android не усыплял Gemini и Bluetooth"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (isIgnoringBatteryOpt) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = AccentEmerald.copy(alpha = 0.18f),
+                        ) {
+                            Text(
+                                text = "Готово",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentEmerald,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+                if (!isIgnoringBatteryOpt) {
+                    OutlinedButton(
+                        onClick = {
+                            val reqIntent = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}"),
+                            )
+                            runCatching { context.startActivity(reqIntent) }
+                                .onFailure {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                    }
+                                }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.45f)),
+                    ) {
+                        Text("Отключить оптимизацию батареи")
+                    }
+                }
             }
         }
 
@@ -2428,7 +2571,7 @@ private fun SettingsSheetContent(
                 },
                 enabled = !isBusy,
             ) {
-                Icon(Icons.Default.Send, contentDescription = "Отправить")
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
             }
         }
 
