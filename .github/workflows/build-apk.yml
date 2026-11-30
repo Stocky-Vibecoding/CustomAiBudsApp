@@ -45,10 +45,8 @@ jobs:
           APK_NAME="AiBuds-Studio-v${VERSION}.apk"
           mkdir -p dist
           cp android/CyanBridge/app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
-          SIZE_MB=$(du -m "dist/${APK_NAME}" | cut -f1)
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "size_mb=${SIZE_MB}" >> "$GITHUB_OUTPUT"
           ls -lh "dist/${APK_NAME}"
 
       - name: Upload APK artifact
@@ -67,7 +65,7 @@ jobs:
             TAG="${{ inputs.release_tag }}"
           fi
           APK_PATH="dist/${{ steps.apk.outputs.apk_name }}"
-          NOTES=$(cat <<'EOF'
+          cat <<'EOF' > release_notes.md
           ## AiBuds Studio
 
           Лёгкая сборка для умных очков на базе **Bluetrum AB Mate / TuneBuds** (копии Meta / XK One Pro и аналоги на родном приложении AiBuds).
@@ -85,12 +83,12 @@ jobs:
           2. Подключи очки через **Подключить → Поиск (BLE)** или из списка сопряжённых устройств.
           3. Для ИИ-ассистента укажи свой Gemini API-ключ в настройках (шестерёнка в правом верхнем углу).
           EOF
-          )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_PATH" --clobber
-            gh release edit "$TAG" --title "AiBuds Studio ${TAG}" --notes "$NOTES"
+            gh release edit "$TAG" --title "AiBuds Studio ${TAG}" --notes-file release_notes.md
           else
             gh release create "$TAG" "$APK_PATH" \
+              --target "$GITHUB_SHA" \
               --title "AiBuds Studio ${TAG}" \
-              --notes "$NOTES"
+              --notes-file release_notes.md
           fi
