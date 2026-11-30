@@ -424,7 +424,7 @@ class MetaVideoProcessor(private val context: Context) {
         return out
     }
 
-    private fun applyExifOrientation(bitmap: Bitmap, file: File): Bitmap {
+    fun applyExifOrientation(bitmap: Bitmap, file: File): Bitmap {
         val orientation = runCatching {
             ExifInterface(file.absolutePath).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
