@@ -662,33 +662,42 @@ private class AntiClipAudioProcessor(
 ) : BaseAudioProcessor() {
 
     private var channels = 1
+    private var inputEncoding = C.ENCODING_PCM_16BIT
     private var hpfAlpha = 0.98f
     private var lpfBeta = 0.5f
     private var attackCoeff = 0.9f
     private var releaseCoeff = 0.999f
+    private var clipHoldDecay = 0.992f
 
     private var prevIn = FloatArray(0)
     private var prevHpf = FloatArray(0)
     private var prevLpf = FloatArray(0)
     private var clipHold = FloatArray(0)
+    private var frameSamples = FloatArray(0)
     private var envelope = 0f
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+            inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+        ) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         val sr = inputAudioFormat.sampleRate.coerceAtLeast(8_000).toDouble()
         channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+        inputEncoding = inputAudioFormat.encoding
 
         val dt = 1.0 / sr
         val hpfRc = 1.0 / (2.0 * PI * params.hpfCutoffHz.toDouble())
         hpfAlpha = (hpfRc / (hpfRc + dt)).toFloat()
 
-        val lpfRc = 1.0 / (2.0 * PI * params.lpfCutoffHz.toDouble())
+        // Ограничиваем LPF ниже частоты Найквиста (критично для 16 кГц дорожек с очков)
+        val effectiveLpfHz = min(params.lpfCutoffHz.toDouble(), sr * 0.34).coerceAtLeast(1_500.0)
+        val lpfRc = 1.0 / (2.0 * PI * effectiveLpfHz)
         lpfBeta = (dt / (lpfRc + dt)).toFloat().coerceIn(0.05f, 1.0f)
 
         attackCoeff = exp(-1.0 / (params.attackSec.toDouble() * sr)).toFloat()
         releaseCoeff = exp(-1.0 / (params.releaseSec.toDouble() * sr)).toFloat()
+        clipHoldDecay = exp(-1.0 / (0.015 * sr)).toFloat()
 
         resetState()
         return inputAudioFormat
@@ -702,22 +711,30 @@ private class AntiClipAudioProcessor(
 
         val outBuffer = replaceOutputBuffer(size)
         val chCount = channels
-        val frameBytes = chCount * 2
+        val isFloat = inputEncoding == C.ENCODING_PCM_FLOAT
+        val bytesPerSample = if (isFloat) 4 else 2
+        val frameBytes = chCount * bytesPerSample
         val frames = size / frameBytes
-        val frameSamples = FloatArray(chCount)
+        if (frameSamples.size != chCount) {
+            frameSamples = FloatArray(chCount)
+        }
         val compExp = 1f - (1f / params.compRatio)
 
         for (f in 0 until frames) {
             var framePeak = 0f
             for (ch in 0 until chCount) {
-                val raw = inputBuffer.short.toFloat() / 32768f
+                val raw = if (isFloat) {
+                    inputBuffer.float.coerceIn(-1f, 1f)
+                } else {
+                    inputBuffer.short.toFloat() / 32768f
+                }
                 val absRaw = abs(raw)
 
-                // Детектор «полки» перегруза АЦП
+                // Детектор «полки» перегруза АЦП с независимым от sample rate затуханием (~15 мс)
                 if (absRaw >= 0.95f) {
                     clipHold[ch] = 1f
                 } else {
-                    clipHold[ch] *= 0.992f
+                    clipHold[ch] *= clipHoldDecay
                 }
 
                 // 1) High-Pass (срез ветра и гула)
@@ -755,8 +772,12 @@ private class AntiClipAudioProcessor(
                 val scaled = frameSamples[ch] * totalGain
                 // 4) Soft-knee лимитер через tanh — плавно удерживает пики ниже потолка
                 val limited = (params.ceiling * tanh((scaled / params.ceiling).toDouble())).toFloat()
-                val pcm = (limited * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                outBuffer.putShort(pcm)
+                if (isFloat) {
+                    outBuffer.putFloat(limited.coerceIn(-1f, 1f))
+                } else {
+                    val pcm = (limited * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                    outBuffer.putShort(pcm)
+                }
             }
         }
 
@@ -773,6 +794,7 @@ private class AntiClipAudioProcessor(
 
     override fun onReset() {
         channels = 1
+        inputEncoding = C.ENCODING_PCM_16BIT
         resetState()
     }
 
@@ -781,6 +803,7 @@ private class AntiClipAudioProcessor(
         prevHpf = FloatArray(channels)
         prevLpf = FloatArray(channels)
         clipHold = FloatArray(channels)
+        frameSamples = FloatArray(channels)
         envelope = 0f
     }
 }
