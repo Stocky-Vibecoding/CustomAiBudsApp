@@ -1,3 +1,4 @@
+// File: repo://Stocky-Vibecoding/CustomAiBudsApp/sha/dbef44a353ee5f0d72a6010f2abcdacaf7b1b71b/contents/android/CyanBridge/app/src/main/java/com/fersaiyan/cyanbridge/ai/GeminiGlassAssistant.kt
 package com.fersaiyan.cyanbridge.ai
 
 import android.Manifest
@@ -55,7 +56,7 @@ import kotlin.math.sqrt
 data class GeminiConfig(
     val apiKey: String = "",
     val baseUrl: String = "https://generativelanguage.googleapis.com",
-    val model: String = "gemini-2.5-flash",
+    val model: String = "gemini-3.5-flash",
     val speakResponses: Boolean = true,
     val autoSwitchModels: Boolean = true,
 )
@@ -105,15 +106,15 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
         private const val KEY_MODEL = "model"
         private const val KEY_SPEAK = "speak_responses"
         private const val KEY_AUTO_SWITCH = "auto_switch_models"
-        private const val DEFAULT_MODEL = "gemini-2.5-flash"
+        private const val DEFAULT_MODEL = "gemini-3.5-flash"
 
         // Пул моделей для автопереключения по кругу (в порядке приоритета)
         private val AUTO_MODEL_POOL = listOf(
-            "gemini-2.5-flash",
-            "gemini-3-flash-preview",
-            "gemini-2.5-flash-lite",
-            "gemini-3.5-flash-lite",
             "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-3-flash-preview",
         )
 
         private const val COOLDOWN_MINUTE_MS = 65_000L
