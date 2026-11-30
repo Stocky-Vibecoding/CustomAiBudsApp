@@ -363,22 +363,26 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
             val wakeLock = acquireWakeLock()
             try {
                 tts?.stop()
+                releaseTtsWakeLock()
                 val frames = ArrayList<ByteArray>(256)
+                val framesLock = Any()
                 val stopSignal = CompletableDeferred<Unit>()
                 stopCaptureSignal = stopSignal
 
-                var lastPacketAtMs = 0L
+                val lastPacketAtMs = AtomicLong(0L)
                 val collectorJob = launch {
                     tuneBudsManager.aiOpusPackets.collect { payload ->
-                        lastPacketAtMs = System.currentTimeMillis()
-                        if (payload.size > OPUS_FRAME_SIZE && payload.size % OPUS_FRAME_SIZE == 0) {
-                            var off = 0
-                            while (off < payload.size) {
-                                frames.add(payload.copyOfRange(off, off + OPUS_FRAME_SIZE))
-                                off += OPUS_FRAME_SIZE
+                        lastPacketAtMs.set(System.currentTimeMillis())
+                        synchronized(framesLock) {
+                            if (payload.size > OPUS_FRAME_SIZE && payload.size % OPUS_FRAME_SIZE == 0) {
+                                var off = 0
+                                while (off < payload.size) {
+                                    frames.add(payload.copyOfRange(off, off + OPUS_FRAME_SIZE))
+                                    off += OPUS_FRAME_SIZE
+                                }
+                            } else if (payload.isNotEmpty()) {
+                                frames.add(payload)
                             }
-                        } else if (payload.isNotEmpty()) {
-                            frames.add(payload)
                         }
                     }
                 }
@@ -390,21 +394,23 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
                         delay(100L)
                         val now = System.currentTimeMillis()
                         if (now - startedAt >= OPUS_MAX_RECORD_MS) break
-                        if (lastPacketAtMs == 0L) {
+                        val lastAt = lastPacketAtMs.get()
+                        if (lastAt == 0L) {
                             if (now - startedAt >= OPUS_FIRST_PACKET_TIMEOUT_MS) break
-                        } else if (now - lastPacketAtMs >= OPUS_SILENCE_FINISH_MS) {
+                        } else if (now - lastAt >= OPUS_SILENCE_FINISH_MS) {
                             break
                         }
                     }
                 } finally {
-                    collectorJob.cancel()
+                    collectorJob.cancelAndJoin()
                     stopCaptureSignal = null
                     tuneBudsManager.setAiChatState(TuneBudsProtocol.AI_CHAT_CLOSE)
                 }
 
-                if (frames.isEmpty()) return@launch
+                val snapshot = synchronized(framesLock) { frames.toList() }
+                if (snapshot.isEmpty()) return@launch
 
-                val oggBytes = OggOpusMuxer.mux(frames)
+                val oggBytes = OggOpusMuxer.mux(snapshot)
                 processNativeAudioWithGemini(
                     audioBytes = oggBytes,
                     audioMime = "audio/ogg",
