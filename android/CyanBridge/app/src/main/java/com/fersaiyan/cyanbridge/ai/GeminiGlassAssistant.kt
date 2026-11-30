@@ -201,8 +201,12 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
     private val notFoundModels = ConcurrentHashMap<String, Boolean>()
     private val searchDisabledModels = ConcurrentHashMap<String, Boolean>()
 
+    @Volatile
     private var tts: TextToSpeech? = null
+    @Volatile
     private var ttsReady = false
+    @Volatile
+    private var pendingSpeech: String? = null
     private var glassesListenerJob: Job? = null
     private var activeVoiceJob: Job? = null
     private var stopCaptureSignal: CompletableDeferred<Unit>? = null
@@ -210,18 +214,37 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
     private var audioRouteActive = false
 
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
+        ensureTts()
+    }
+
+    @Synchronized
+    private fun ensureTts() {
+        if (tts != null) return
+        var created: TextToSpeech? = null
+        created = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val res = tts?.setLanguage(Locale("ru", "RU"))
+                val res = created?.setLanguage(Locale("ru", "RU"))
                 ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
-                tts?.setAudioAttributes(
+                created?.setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
+                val queued = pendingSpeech
+                pendingSpeech = null
+                if (ttsReady && !queued.isNullOrBlank()) {
+                    created?.speak(queued, TextToSpeech.QUEUE_FLUSH, null, "gemini_${System.currentTimeMillis()}")
+                }
+            } else {
+                ttsReady = false
+                runCatching { created?.shutdown() }
+                if (tts === created) {
+                    tts = null
+                }
             }
         }
+        tts = created
     }
 
     fun updateConfig(newConfig: GeminiConfig) {
