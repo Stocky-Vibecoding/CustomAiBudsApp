@@ -237,7 +237,13 @@ class GeminiGlassAssistant private constructor(private val context: Context) {
                 ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
                 created?.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setUsage(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                AudioAttributes.USAGE_ASSISTANT
+                            } else {
+                                AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+                            },
+                        )
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )

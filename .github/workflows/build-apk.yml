@@ -71,6 +71,7 @@ jobs:
           Лёгкая сборка для умных очков на базе **Bluetrum AB Mate / TuneBuds** (копии Meta / XK One Pro и аналоги на родном приложении AiBuds).
 
           ### Что нового в v${{ steps.apk.outputs.version }}
+          - **Поддержка Android 7.0+ (API 24+):** понижен `minSdk` с 28 до 24 с полной обратной совместимостью `LocalOnlyHotspot` и `AudioAttributes.USAGE_ASSISTANT`, без изменений поведения на Android 9–17
           - **Gemini на заблокированном экране:**
             - `AiBudsForegroundService` сам привязывает `GeminiGlassAssistant`, восстанавливает SPP-соединение после перезапуска системой (`START_STICKY`) и сохраняет `FOREGROUND_SERVICE_TYPE_MICROPHONE` на Android 14+
             - Добавлен отдельный `PARTIAL_WAKE_LOCK` на время озвучки TTS (`UtteranceProgressListener`), чтобы CPU не засыпал посередине ответа
@@ -80,7 +81,7 @@ jobs:
           - **Иконка статус-бара и плитки:** добавлена монохромная векторная иконка очков с прозрачным фоном вместо белого квадрата
 
           ### Установка
-          1. Скачай файл **AiBuds-Studio-v${{ steps.apk.outputs.version }}.apk** ниже и установи на Android 9+.
+          1. Скачай файл **AiBuds-Studio-v${{ steps.apk.outputs.version }}.apk** ниже и установи на Android 7.0+.
           2. Открой **Настройки → Отключить оптимизацию батареи**, чтобы голосовой Gemini стабильно работал при заблокированном экране.
           3. Подключи очки через **Подключить → Поиск (BLE)** или из списка сопряжённых устройств.
           EOF

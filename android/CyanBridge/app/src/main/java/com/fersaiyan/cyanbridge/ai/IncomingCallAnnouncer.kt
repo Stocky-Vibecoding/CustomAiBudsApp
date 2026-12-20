@@ -126,7 +126,13 @@ class IncomingCallAnnouncer private constructor(private val context: Context) {
                 // USAGE_ASSISTANT идёт строго в Bluetooth-гарнитуру и не дублируется на динамик телефона
                 created?.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setUsage(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                AudioAttributes.USAGE_ASSISTANT
+                            } else {
+                                AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+                            },
+                        )
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )

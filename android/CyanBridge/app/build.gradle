@@ -16,10 +16,10 @@ android {
 
     defaultConfig {
         applicationId = "com.fersaiyan.cyanbridge"
-        minSdk = 28
+        minSdk = 24
         targetSdk = 36
-        versionCode = 34
-        versionName = "2.4.2"
+        versionCode = 35
+        versionName = "2.4.3"
 
         vectorDrawables {
             useSupportLibrary = true

@@ -6,6 +6,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.RequiresApi
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -77,10 +78,10 @@ class TuneBudsWifiImporter private constructor(private val context: Context) {
             statusText = "Запуск Wi-Fi точки доступа...",
         )
 
-        var reservation: WifiManager.LocalOnlyHotspotReservation? = null
+        var closeHotspot: (() -> Unit)? = null
         try {
             val hotspot = startLocalHotspot()
-            reservation = hotspot.reservation
+            closeHotspot = hotspot.closeHandle
 
             _state.value = _state.value.copy(
                 statusText = "Подключение очков к ${hotspot.ssid}...",
@@ -157,67 +158,77 @@ class TuneBudsWifiImporter private constructor(private val context: Context) {
             )
         } finally {
             runCatching { tuneBuds.finishTransferBlocking() }
-            runCatching { reservation?.close() }
+            runCatching { closeHotspot?.invoke() }
         }
     }
 
     private data class HotspotCredentials(
         val ssid: String,
         val password: String,
-        val reservation: WifiManager.LocalOnlyHotspotReservation,
+        val closeHandle: () -> Unit,
     )
 
-    @SuppressLint("MissingPermission")
-    private suspend fun startLocalHotspot(): HotspotCredentials = suspendCancellableCoroutine { cont ->
-        val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val activeReservation = java.util.concurrent.atomic.AtomicReference<WifiManager.LocalOnlyHotspotReservation?>(null)
-        cont.invokeOnCancellation {
-            runCatching { activeReservation.getAndSet(null)?.close() }
+    private suspend fun startLocalHotspot(): HotspotCredentials {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            throw IllegalStateException("Wi-Fi импорт медиа требует Android 8.0 или выше (LocalOnlyHotspot)")
         }
-        wifiManager.startLocalOnlyHotspot(
-            object : WifiManager.LocalOnlyHotspotCallback() {
-                override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
-                    if (!cont.isActive) {
-                        runCatching { reservation.close() }
-                        return
-                    }
-                    activeReservation.set(reservation)
-                    val ssid: String?
-                    val pass: String?
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val cfg = reservation.softApConfiguration
-                        ssid = cfg.ssid
-                        pass = cfg.passphrase
-                    } else {
-                        @Suppress("DEPRECATION")
-                        val cfg = reservation.wifiConfiguration
-                        ssid = cfg?.SSID
-                        pass = cfg?.preSharedKey
-                    }
+        return Api26HotspotHelper.start(context)
+    }
 
-                    if (ssid.isNullOrBlank() || pass.isNullOrBlank()) {
-                        activeReservation.getAndSet(null)?.close()
-                        if (cont.isActive) {
-                            cont.resumeWithException(IllegalStateException("Не удалось получить SSID/пароль точки доступа"))
+    @RequiresApi(Build.VERSION_CODES.O)
+    private object Api26HotspotHelper {
+        @SuppressLint("MissingPermission")
+        suspend fun start(context: Context): HotspotCredentials = suspendCancellableCoroutine { cont ->
+            val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val activeReservation = java.util.concurrent.atomic.AtomicReference<WifiManager.LocalOnlyHotspotReservation?>(null)
+            cont.invokeOnCancellation {
+                runCatching { activeReservation.getAndSet(null)?.close() }
+            }
+            wifiManager.startLocalOnlyHotspot(
+                object : WifiManager.LocalOnlyHotspotCallback() {
+                    override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                        if (!cont.isActive) {
+                            runCatching { reservation.close() }
+                            return
                         }
-                        return
-                    }
-                    if (cont.isActive) {
-                        activeReservation.set(null)
-                        cont.resume(HotspotCredentials(ssid, pass, reservation))
-                    } else {
-                        activeReservation.getAndSet(null)?.close()
-                    }
-                }
+                        activeReservation.set(reservation)
+                        val ssid: String?
+                        val pass: String?
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            val cfg = reservation.softApConfiguration
+                            ssid = cfg.ssid
+                            pass = cfg.passphrase
+                        } else {
+                            @Suppress("DEPRECATION")
+                            val cfg = reservation.wifiConfiguration
+                            ssid = cfg?.SSID
+                            pass = cfg?.preSharedKey
+                        }
 
-                override fun onFailed(reason: Int) {
-                    if (cont.isActive) {
-                        cont.resumeWithException(IllegalStateException("Не удалось поднять точку доступа (код $reason). Проверь геолокацию и Wi-Fi."))
+                        if (ssid.isNullOrBlank() || pass.isNullOrBlank()) {
+                            activeReservation.getAndSet(null)?.close()
+                            if (cont.isActive) {
+                                cont.resumeWithException(IllegalStateException("Не удалось получить SSID/пароль точки доступа"))
+                            }
+                            return
+                        }
+                        if (cont.isActive) {
+                            activeReservation.set(null)
+                            cont.resume(HotspotCredentials(ssid, pass) { reservation.close() })
+                        } else {
+                            activeReservation.getAndSet(null)?.close()
+                        }
                     }
-                }
-            },
-            Handler(Looper.getMainLooper()),
-        )
+
+                    override fun onFailed(reason: Int) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(IllegalStateException("Не удалось поднять точку доступа (код $reason). Проверь геолокацию и Wi-Fi."))
+                        }
+                    }
+                },
+                Handler(Looper.getMainLooper()),
+            )
+        }
     }
 
     private suspend fun fetchFileList(baseUrl: String): List<String> = withContext(Dispatchers.IO) {
